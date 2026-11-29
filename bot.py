@@ -654,11 +654,10 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 f"🎁 الهدية لكل شخص: <b>{fmt(points)}</b> نقطة\n"
                 f"👥 الحد الأقصى للمستفيدين: <b>{fmt(max_claims)}</b> شخص\n"
                 "🔐 كل حساب يستطيع الاستلام مرة واحدة فقط.\n"
-                "⛔ بعد اكتمال العدد، سيظهر للآخرين أن الرابط انتهى.\n\n"
-                f"🌐 رابط الهدية:\n<code>{esc(gift_url)}</code>",
+                "⛔ بعد اكتمال العدد، سيظهر للآخرين أن الرابط انتهى.\\n\\n"
+                f"🎁 <a href=\"{esc(gift_url)}\">اضغط هنا لفتح رابط الهدية واستلامها 🌐</a>",
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("🌐 فتح رابط الهدية", url=gift_url)],
                     [InlineKeyboardButton("⬅️ لوحة الإدارة", callback_data="admin:panel")]
                 ])
             )
