@@ -9,7 +9,7 @@ _LOCK = threading.RLock()
 _DEFAULTS = {
     "users": {}, "products": {},
     "settings": {
-        "referral_points": 5, "daily_gift_points": 3, "daily_gift_cooldown": 86400,
+        "referral_points": 5, "daily_gift_points": 1, "daily_gift_cooldown": 86400,
         "key_durations": {"3600": 2, "10800": 4, "21600": 7, "43200": 12, "86400": 16, "604800": 45, "2592000": 120},
         "required_channels": [], "maintenance_message": "البوت تحت الصيانة مؤقتاً. حاول لاحقاً."
     },
