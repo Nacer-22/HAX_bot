@@ -282,7 +282,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if remaining > 0:
             await q.edit_message_text(f"🎁 حصلت على هديتك بالفعل.\nالعودة بعد {remaining // 3600} ساعة و{(remaining % 3600) // 60} دقيقة.", reply_markup=back_keyboard())
             return
-        amount = int(settings.get("daily_gift_points", 3))
+        amount = 1  # قيمة الهدية اليومية ثابتة: نقطة واحدة
         def claim(data_store):
             item = data_store["users"].get(str(uid))
             if not item or int(item.get("last_daily_gift", 0)) + cooldown > int(time.time()):
