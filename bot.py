@@ -114,6 +114,15 @@ async def check_required_channels(user_id: int, context: ContextTypes.DEFAULT_TY
             missing.append(problem)
             log.error("A required channel/group has no chat_id: %r", ch)
             continue
+        # A bot account cannot be used as a required subscription destination.
+        bot_username = (getattr(context.bot, "username", "") or "").lstrip("@").lower()
+        configured_username = str(chat_id).lstrip("@").lower()
+        if str(chat_id) == str(context.bot.id) or configured_username == bot_username:
+            problem = dict(ch)
+            problem["_self_bot"] = True
+            missing.append(problem)
+            log.error("Invalid required chat points to this bot itself: %r", ch)
+            continue
         try:
             member = await context.bot.get_chat_member(chat_id, user_id)
             status = str(member.status).lower()
@@ -131,6 +140,13 @@ async def check_required_channels(user_id: int, context: ContextTypes.DEFAULT_TY
 
 
 def channel_check_message(missing: list[dict]) -> str:
+    if any(ch.get("_self_bot") for ch in missing):
+        return (
+            "⚠️ إعداد الاشتراك الإجباري غير صحيح: الرابط المحفوظ يفتح البوت نفسه "
+            "بدلاً من القناة أو المجموعة المطلوبة.\n\n"
+            "يجب على مالك البوت حذف الرابط الخاطئ وإضافة مجموعة HAX NON ROOT "
+            "باستخدام الأمر /addchannel من داخل المجموعة بعد ترقية البوت إلى مشرف."
+        )
     if any(ch.get("_check_error") for ch in missing):
         return (
             "⚠️ تعذّر على البوت فحص العضوية في قناة أو مجموعة مطلوبة.\n\n"
@@ -598,34 +614,67 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def add_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_admin(update.effective_user.id):
         return
-    if not context.args:
+
+    # Admins can register the group where they send this command.
+    current_chat = update.effective_chat
+    use_current_chat = (
+        not context.args
+        and current_chat is not None
+        and str(getattr(current_chat, "type", "")) in ("group", "supergroup")
+    )
+
+    if not context.args and not use_current_chat:
         await update.message.reply_text(
-            "الاستخدام: /addchannel @channel\n"
-            "أو: /addchannel -1001234567890\n"
-            "وللمجموعة/القناة الخاصة أضف رابط الدعوة: "
-            "/addchannel -1001234567890 https://t.me/+InviteLink"
+            "لإضافة مجموعة: أرسل /addchannel داخل المجموعة بعد ترقية البوت إلى مشرف.\n"
+            "أو أرسل في الخاص: /addchannel @publicgroup\n"
+            "وللمجموعة الخاصة: /addchannel -1001234567890 https://t.me/+InviteLink"
         )
         return
-    chat_id = context.args[0]
-    invite_url = context.args[1] if len(context.args) > 1 else ""
-    if invite_url and not invite_url.startswith(("https://t.me/", "https://telegram.me/")):
-        await update.message.reply_text("رابط الدعوة يجب أن يبدأ بـ https://t.me/ أو https://telegram.me/.")
-        return
+
+    invite_url = ""
     try:
-        chat = await context.bot.get_chat(chat_id)
-        bot_member = await context.bot.get_chat_member(chat.id, context.bot.id)
-        if str(bot_member.status).lower() not in ("administrator", "creator"):
+        if use_current_chat:
+            chat = current_chat
+        else:
+            chat_id = context.args[0]
+            invite_url = context.args[1] if len(context.args) > 1 else ""
+            if invite_url and not invite_url.startswith(("https://t.me/", "https://telegram.me/")):
+                await update.message.reply_text("رابط الدعوة يجب أن يبدأ بـ https://t.me/ أو https://telegram.me/.")
+                return
+            chat = await context.bot.get_chat(chat_id)
+
+        if str(chat.type) not in ("group", "supergroup", "channel"):
             await update.message.reply_text(
-                "⛔ لا يمكن اعتماد هذه القناة/المجموعة: يجب ترقية البوت إلى مشرف فيها أولاً، "
-                "ثم أعد تنفيذ /addchannel."
+                "⛔ هذا ليس رابط قناة أو مجموعة صالحاً للاشتراك الإجباري. "
+                "لا تستخدم اسم البوت أو رابط المحادثة الخاصة به."
             )
             return
 
-        url = f"https://t.me/{chat.username}" if chat.username else (invite_url or getattr(chat, "invite_link", "") or "")
+        bot_member = await context.bot.get_chat_member(chat.id, context.bot.id)
+        if str(bot_member.status).lower() not in ("administrator", "creator"):
+            await update.message.reply_text(
+                "⛔ يجب ترقية البوت إلى مشرف في هذه المجموعة/القناة أولاً، "
+                "ثم أعد إرسال /addchannel."
+            )
+            return
+
+        url = f"https://t.me/{chat.username}" if getattr(chat, "username", None) else invite_url
+        if not url:
+            url = getattr(chat, "invite_link", "") or ""
+        if not url:
+            try:
+                invite = await context.bot.create_chat_invite_link(
+                    chat_id=chat.id,
+                    name="HAX required subscription"
+                )
+                url = invite.invite_link
+            except Exception as invite_error:
+                log.warning("Could not create invite link for chat %s: %s", chat.id, invite_error)
+
         if not url:
             await update.message.reply_text(
-                "تم العثور على المجموعة، لكن لم أجد رابط انضمام لها. أرسل الأمر مجدداً مع رابط الدعوة الخاص بها، "
-                "مثال: /addchannel " + str(chat.id) + " https://t.me/+InviteLink"
+                "تم العثور على المجموعة لكن لم أستطع إنشاء رابط دعوة لها. "
+                "امنح البوت صلاحية دعوة المستخدمين أو أرسل رابط الدعوة مع الأمر."
             )
             return
 
@@ -635,15 +684,31 @@ async def add_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if not any(str(item.get("chat_id")) == str(chat.id) for item in channels):
             channels.append(channel)
             db.update_settings({"required_channels": channels})
-            await update.message.reply_text(f"✅ تمت إضافة القناة/المجموعة: {esc(channel['title'])}")
+            await update.message.reply_text(
+                f"✅ تمت إضافة المجموعة/القناة المطلوبة: {esc(channel['title'])}\n"
+                "أصبح زر الاشتراك يفتح الوجهة الصحيحة."
+            )
         else:
-            await update.message.reply_text("ℹ️ هذه القناة/المجموعة موجودة بالفعل في قائمة الاشتراك الإجباري.")
+            changed = False
+            for item in channels:
+                if str(item.get("chat_id")) == str(chat.id):
+                    if item.get("url") != url:
+                        item["url"] = url
+                        changed = True
+                    item["title"] = channel["title"]
+            if changed:
+                db.update_settings({"required_channels": channels})
+            await update.message.reply_text(
+                "ℹ️ هذه المجموعة موجودة بالفعل في قائمة الاشتراك الإجباري. "
+                + ("تم تصحيح رابطها." if changed else "لم تتغير إعداداتها.")
+            )
     except Exception as exc:
-        log.warning("Could not add required chat %s: %s", chat_id, exc)
+        log.warning("Could not add required chat: %s", exc)
         await update.message.reply_text(
-            "تعذرت إضافة القناة/المجموعة. تأكد من صحة المعرف، وأن البوت موجود فيها ومرفوع إلى مشرف، "
+            "تعذرت إضافة القناة/المجموعة. تأكد من أن البوت موجود فيها ومرفوع إلى مشرف، "
             "ثم حاول مجدداً.\n" + esc(exc)
         )
+
 
 async def remove_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_admin(update.effective_user.id):
