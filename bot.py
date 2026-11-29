@@ -681,6 +681,13 @@ async def add_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         channel = {"chat_id": chat.id, "title": chat.title or str(chat.id), "url": url}
         settings = db.get_settings()
         channels = settings.get("required_channels", [])
+        # Remove a broken old entry that points to this bot itself.
+        bot_username = (getattr(context.bot, "username", "") or "").lstrip("@").lower()
+        channels = [
+            item for item in channels
+            if str(item.get("chat_id")) != str(context.bot.id)
+            and str(item.get("chat_id", "")).lstrip("@").lower() != bot_username
+        ]
         if not any(str(item.get("chat_id")) == str(chat.id) for item in channels):
             channels.append(channel)
             db.update_settings({"required_channels": channels})
