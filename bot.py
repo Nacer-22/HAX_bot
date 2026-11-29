@@ -98,23 +98,59 @@ async def send_home(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def check_required_channels(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[bool, list[dict]]:
+    """Verify membership in every required Telegram channel/group.
+
+    Telegram only guarantees getChatMember for other users when this bot is
+    an administrator in the target chat. API/configuration errors are marked
+    separately so users are not incorrectly told that they simply did not join.
+    """
     channels = db.get_settings().get("required_channels", [])
     missing = []
     for ch in channels:
+        chat_id = ch.get("chat_id")
+        if chat_id is None or str(chat_id).strip() == "":
+            problem = dict(ch)
+            problem["_check_error"] = True
+            missing.append(problem)
+            log.error("A required channel/group has no chat_id: %r", ch)
+            continue
         try:
-            member = await context.bot.get_chat_member(ch["chat_id"], user_id)
-            if member.status in ("left", "kicked"):
-                missing.append(ch)
-        except Exception:
-            missing.append(ch)
+            member = await context.bot.get_chat_member(chat_id, user_id)
+            status = str(member.status).lower()
+            joined = status in ("creator", "administrator", "member")
+            if status == "restricted":
+                joined = bool(getattr(member, "is_member", False))
+            if not joined:
+                missing.append(dict(ch))
+        except Exception as exc:
+            log.warning("Membership check failed for chat %s: %s", chat_id, exc)
+            problem = dict(ch)
+            problem["_check_error"] = True
+            missing.append(problem)
     return not missing, missing
+
+
+def channel_check_message(missing: list[dict]) -> str:
+    if any(ch.get("_check_error") for ch in missing):
+        return (
+            "⚠️ تعذّر على البوت فحص العضوية في قناة أو مجموعة مطلوبة.\n\n"
+            "يجب أن يكون البوت مشرفاً في كل قناة أو مجموعة مطلوبة، "
+            "ثم يعيد مالك البوت إضافتها من الأمر /addchannel. "
+            "هذا خطأ في إعدادات الفحص وليس دليلاً على أنك لم تشترك."
+        )
+    return "❌ لم يكتمل اشتراكك في جميع القنوات والمجموعات المطلوبة. اشترك أولاً ثم اضغط تحقق."
 
 
 def channel_keyboard(channels: list[dict]) -> InlineKeyboardMarkup:
     rows = []
     for channel in channels:
-        url = channel.get("url") or f"https://t.me/{str(channel.get('chat_id', '')).lstrip('@')}"
-        rows.append([InlineKeyboardButton("📢 " + str(channel.get("title", "قناة"))[:50], url=url)])
+        url = str(channel.get("url") or "").strip()
+        if not url:
+            chat_id = str(channel.get("chat_id", "")).strip()
+            if chat_id.startswith("@"):
+                url = f"https://t.me/{chat_id[1:]}"
+        if url.startswith(("https://t.me/", "https://telegram.me/")):
+            rows.append([InlineKeyboardButton("📢 " + str(channel.get("title", "قناة/مجموعة"))[:50], url=url)])
     rows.append([InlineKeyboardButton("✅ تحقّق من الاشتراك", callback_data="user:checksub")])
     return InlineKeyboardMarkup(rows)
 
@@ -141,7 +177,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             log.warning("Maintenance status check failed: %s", exc)
         ok, missing = await check_required_channels(user.id, context)
         if not ok:
-            await update.message.reply_text("⚠️ اشترك في القنوات التالية أولاً ثم اضغط تحقق:", reply_markup=channel_keyboard(missing))
+            await update.message.reply_text(channel_check_message(missing), reply_markup=channel_keyboard(missing))
             return
     if created:
         for aid in ADMIN_IDS:
@@ -179,7 +215,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await q.edit_message_text("✅ تم التحقق من الاشتراك.")
             await send_home(update, context)
         else:
-            await q.edit_message_text("❌ لم تكتمل عضويتك في القنوات المطلوبة.", reply_markup=channel_keyboard(missing))
+            await q.edit_message_text(channel_check_message(missing), reply_markup=channel_keyboard(missing))
         return
 
     if data == "menu:buy":
@@ -563,21 +599,51 @@ async def add_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not is_admin(update.effective_user.id):
         return
     if not context.args:
-        await update.message.reply_text("الاستخدام: /addchannel @channel أو -1001234567890")
+        await update.message.reply_text(
+            "الاستخدام: /addchannel @channel\n"
+            "أو: /addchannel -1001234567890\n"
+            "وللمجموعة/القناة الخاصة أضف رابط الدعوة: "
+            "/addchannel -1001234567890 https://t.me/+InviteLink"
+        )
         return
     chat_id = context.args[0]
+    invite_url = context.args[1] if len(context.args) > 1 else ""
+    if invite_url and not invite_url.startswith(("https://t.me/", "https://telegram.me/")):
+        await update.message.reply_text("رابط الدعوة يجب أن يبدأ بـ https://t.me/ أو https://telegram.me/.")
+        return
     try:
         chat = await context.bot.get_chat(chat_id)
-        channel = {"chat_id": chat_id, "title": chat.title or str(chat_id), "url": f"https://t.me/{chat.username}" if chat.username else ""}
+        bot_member = await context.bot.get_chat_member(chat.id, context.bot.id)
+        if str(bot_member.status).lower() not in ("administrator", "creator"):
+            await update.message.reply_text(
+                "⛔ لا يمكن اعتماد هذه القناة/المجموعة: يجب ترقية البوت إلى مشرف فيها أولاً، "
+                "ثم أعد تنفيذ /addchannel."
+            )
+            return
+
+        url = f"https://t.me/{chat.username}" if chat.username else (invite_url or getattr(chat, "invite_link", "") or "")
+        if not url:
+            await update.message.reply_text(
+                "تم العثور على المجموعة، لكن لم أجد رابط انضمام لها. أرسل الأمر مجدداً مع رابط الدعوة الخاص بها، "
+                "مثال: /addchannel " + str(chat.id) + " https://t.me/+InviteLink"
+            )
+            return
+
+        channel = {"chat_id": chat.id, "title": chat.title or str(chat.id), "url": url}
         settings = db.get_settings()
         channels = settings.get("required_channels", [])
-        if not any(str(c.get("chat_id")) == str(chat_id) for c in channels):
+        if not any(str(item.get("chat_id")) == str(chat.id) for item in channels):
             channels.append(channel)
             db.update_settings({"required_channels": channels})
-        await update.message.reply_text(f"✅ تمت إضافة القناة: {esc(channel['title'])}")
+            await update.message.reply_text(f"✅ تمت إضافة القناة/المجموعة: {esc(channel['title'])}")
+        else:
+            await update.message.reply_text("ℹ️ هذه القناة/المجموعة موجودة بالفعل في قائمة الاشتراك الإجباري.")
     except Exception as exc:
-        await update.message.reply_text(f"تعذر إضافة القناة. تحقق من أن البوت مشرف فيها.\n{esc(exc)}")
-
+        log.warning("Could not add required chat %s: %s", chat_id, exc)
+        await update.message.reply_text(
+            "تعذرت إضافة القناة/المجموعة. تأكد من صحة المعرف، وأن البوت موجود فيها ومرفوع إلى مشرف، "
+            "ثم حاول مجدداً.\n" + esc(exc)
+        )
 
 async def remove_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_admin(update.effective_user.id):
