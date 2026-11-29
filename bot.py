@@ -11,6 +11,7 @@ from datetime import datetime
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
+from telegram.error import BadRequest
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ContextTypes, filters
 
 from config import ADMIN_IDS, BOT_BRAND, OWNER_BRAND, SUPPORT_CHANNEL, BOT_TOKEN
@@ -100,12 +101,51 @@ async def send_home(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def check_required_channels(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[bool, list[dict]]:
     """Verify membership in every required Telegram channel/group.
 
-    Telegram only guarantees getChatMember for other users when this bot is
-    an administrator in the target chat. API/configuration errors are marked
-    separately so users are not incorrectly told that they simply did not join.
+    Invalid entries pointing to this bot itself are removed from persistent
+    settings. This avoids an old @bot_username entry blocking every user.
     """
-    channels = db.get_settings().get("required_channels", [])
+    settings = db.get_settings()
+    configured = settings.get("required_channels", [])
+    try:
+        bot_info = await context.bot.get_me()
+        bot_id = bot_info.id
+        bot_username = (bot_info.username or "").lstrip("@").lower()
+    except Exception as exc:
+        log.warning("Could not resolve bot identity before membership check: %s", exc)
+        bot_id = getattr(context.bot, "id", None)
+        bot_username = (getattr(context.bot, "username", "") or "").lstrip("@").lower()
+
+    channels = []
+    removed_self = 0
     missing = []
+
+    for ch in configured:
+        if not isinstance(ch, dict):
+            missing.append({"title": "إعداد قناة غير صالح", "_check_error": True})
+            log.error("Invalid required channel entry (expected object): %r", ch)
+            continue
+
+        raw_chat_id = str(ch.get("chat_id", "")).strip()
+        normalized = raw_chat_id.lstrip("@").lower()
+        if normalized.startswith(("https://t.me/", "http://t.me/", "https://telegram.me/")):
+            normalized = normalized.rsplit("/", 1)[-1].split("?", 1)[0].lstrip("@").lower()
+
+        is_self = (
+            (bot_id is not None and raw_chat_id == str(bot_id))
+            or (bool(bot_username) and normalized == bot_username)
+        )
+        if is_self:
+            removed_self += 1
+            log.error("Removing invalid required-subscription entry pointing to this bot: %s", raw_chat_id)
+            continue
+
+        channels.append(ch)
+
+    if removed_self:
+        db.update_settings({"required_channels": channels})
+        log.warning("Removed %s invalid self-bot subscription entr%s from settings",
+                    removed_self, "y" if removed_self == 1 else "ies")
+
     for ch in channels:
         chat_id = ch.get("chat_id")
         if chat_id is None or str(chat_id).strip() == "":
@@ -114,30 +154,28 @@ async def check_required_channels(user_id: int, context: ContextTypes.DEFAULT_TY
             missing.append(problem)
             log.error("A required channel/group has no chat_id: %r", ch)
             continue
-        # A bot account cannot be used as a required subscription destination.
-        bot_username = (getattr(context.bot, "username", "") or "").lstrip("@").lower()
-        configured_username = str(chat_id).lstrip("@").lower()
-        if str(chat_id) == str(context.bot.id) or configured_username == bot_username:
-            problem = dict(ch)
-            problem["_self_bot"] = True
-            missing.append(problem)
-            log.error("Invalid required chat points to this bot itself: %r", ch)
-            continue
+
         try:
             member = await context.bot.get_chat_member(chat_id, user_id)
-            status = str(member.status).lower()
-            joined = status in ("creator", "administrator", "member")
+            raw_status = getattr(member, "status", "")
+            status_value = getattr(raw_status, "value", None)
+            status_name = getattr(raw_status, "name", None)
+            status = str(status_value or status_name or raw_status).lower()
+            joined = status in ("creator", "owner", "administrator", "member")
             if status == "restricted":
                 joined = bool(getattr(member, "is_member", False))
             if not joined:
                 missing.append(dict(ch))
+                log.info("Required membership missing: chat=%s user=%s status=%s",
+                         chat_id, user_id, status)
         except Exception as exc:
-            log.warning("Membership check failed for chat %s: %s", chat_id, exc)
+            log.warning("Membership check failed for chat %s (user %s): %s",
+                        chat_id, user_id, exc)
             problem = dict(ch)
             problem["_check_error"] = True
             missing.append(problem)
-    return not missing, missing
 
+    return not missing, missing
 
 def channel_check_message(missing: list[dict]) -> str:
     if any(ch.get("_self_bot") for ch in missing):
@@ -228,10 +266,18 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data == "user:checksub":
         ok, missing = await check_required_channels(uid, context)
         if ok:
-            await q.edit_message_text("✅ تم التحقق من الاشتراك.")
+            try:
+                await q.edit_message_text("✅ تم التحقق من الاشتراك.")
+            except BadRequest as exc:
+                if "Message is not modified" not in str(exc):
+                    raise
             await send_home(update, context)
         else:
-            await q.edit_message_text(channel_check_message(missing), reply_markup=channel_keyboard(missing))
+            try:
+                await q.edit_message_text(channel_check_message(missing), reply_markup=channel_keyboard(missing))
+            except BadRequest as exc:
+                if "Message is not modified" not in str(exc):
+                    raise
         return
 
     if data == "menu:buy":
@@ -615,7 +661,6 @@ async def add_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not is_admin(update.effective_user.id):
         return
 
-    # Admins can register the group where they send this command.
     current_chat = update.effective_chat
     use_current_chat = (
         not context.args
@@ -625,8 +670,8 @@ async def add_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     if not context.args and not use_current_chat:
         await update.message.reply_text(
-            "لإضافة مجموعة: أرسل /addchannel داخل المجموعة بعد ترقية البوت إلى مشرف.\n"
-            "أو أرسل في الخاص: /addchannel @publicgroup\n"
+            "لإضافة مجموعة: أرسل /addchannel داخل المجموعة بعد ترقية البوت إلى مشرف.\\n"
+            "أو أرسل في الخاص: /addchannel @publicgroup\\n"
             "وللمجموعة الخاصة: /addchannel -1001234567890 https://t.me/+InviteLink"
         )
         return
@@ -651,7 +696,7 @@ async def add_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             return
 
         bot_member = await context.bot.get_chat_member(chat.id, context.bot.id)
-        if str(bot_member.status).lower() not in ("administrator", "creator"):
+        if str(getattr(bot_member.status, "value", bot_member.status)).lower() not in ("administrator", "creator"):
             await update.message.reply_text(
                 "⛔ يجب ترقية البوت إلى مشرف في هذه المجموعة/القناة أولاً، "
                 "ثم أعد إرسال /addchannel."
@@ -679,41 +724,58 @@ async def add_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             return
 
         channel = {"chat_id": chat.id, "title": chat.title or str(chat.id), "url": url}
+        bot_info = await context.bot.get_me()
+        bot_username = (bot_info.username or "").lstrip("@").lower()
+        bot_id = bot_info.id
+
         settings = db.get_settings()
-        channels = settings.get("required_channels", [])
-        # Remove a broken old entry that points to this bot itself.
-        bot_username = (getattr(context.bot, "username", "") or "").lstrip("@").lower()
-        channels = [
-            item for item in channels
-            if str(item.get("chat_id")) != str(context.bot.id)
-            and str(item.get("chat_id", "")).lstrip("@").lower() != bot_username
-        ]
-        if not any(str(item.get("chat_id")) == str(chat.id) for item in channels):
+        original_channels = settings.get("required_channels", [])
+        channels = []
+        removed_self = 0
+        for item in original_channels:
+            if not isinstance(item, dict):
+                channels.append(item)
+                continue
+            raw_chat_id = str(item.get("chat_id", "")).strip()
+            normalized = raw_chat_id.lstrip("@").lower()
+            if normalized.startswith(("https://t.me/", "http://t.me/", "https://telegram.me/")):
+                normalized = normalized.rsplit("/", 1)[-1].split("?", 1)[0].lstrip("@").lower()
+            if raw_chat_id == str(bot_id) or (bot_username and normalized == bot_username):
+                removed_self += 1
+                continue
+            channels.append(item)
+
+        if not any(isinstance(item, dict) and str(item.get("chat_id")) == str(chat.id) for item in channels):
             channels.append(channel)
             db.update_settings({"required_channels": channels})
             await update.message.reply_text(
-                f"✅ تمت إضافة المجموعة/القناة المطلوبة: {esc(channel['title'])}\n"
+                f"✅ تمت إضافة المجموعة/القناة المطلوبة: {esc(channel['title'])}\\n"
                 "أصبح زر الاشتراك يفتح الوجهة الصحيحة."
+                + ("\\n🧹 تم أيضاً حذف إدخال قديم كان يشير إلى البوت نفسه." if removed_self else "")
             )
         else:
-            changed = False
+            changed = bool(removed_self)
             for item in channels:
-                if str(item.get("chat_id")) == str(chat.id):
+                if isinstance(item, dict) and str(item.get("chat_id")) == str(chat.id):
                     if item.get("url") != url:
                         item["url"] = url
                         changed = True
-                    item["title"] = channel["title"]
+                    if item.get("title") != channel["title"]:
+                        item["title"] = channel["title"]
+                        changed = True
             if changed:
+                # Important: persist cleanup even when the requested group already exists.
                 db.update_settings({"required_channels": channels})
             await update.message.reply_text(
                 "ℹ️ هذه المجموعة موجودة بالفعل في قائمة الاشتراك الإجباري. "
-                + ("تم تصحيح رابطها." if changed else "لم تتغير إعداداتها.")
+                + ("تم تحديث إعداداتها وحذف الإدخال الخاطئ الذي كان يشير إلى البوت." if removed_self
+                   else ("تم تحديث إعداداتها." if changed else "لم تتغير إعداداتها."))
             )
     except Exception as exc:
         log.warning("Could not add required chat: %s", exc)
         await update.message.reply_text(
             "تعذرت إضافة القناة/المجموعة. تأكد من أن البوت موجود فيها ومرفوع إلى مشرف، "
-            "ثم حاول مجدداً.\n" + esc(exc)
+            "ثم حاول مجدداً.\\n" + esc(exc)
         )
 
 
