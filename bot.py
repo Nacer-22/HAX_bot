@@ -70,6 +70,7 @@ def back_keyboard(target: str = "menu:home") -> InlineKeyboardMarkup:
 
 def admin_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🎁 إنشاء رابط هدية 🌐", callback_data="admin:gift:create")],
         [InlineKeyboardButton("📈 نظرة عامة", callback_data="admin:overview"), InlineKeyboardButton("🔑 إنشاء مفاتيح", callback_data="admin:create")],
         [InlineKeyboardButton("📋 جميع المفاتيح", callback_data="admin:keys"), InlineKeyboardButton("🔎 فحص كود", callback_data="admin:check")],
         [InlineKeyboardButton("🔧 صيانة التطبيق", callback_data="admin:maintenance"), InlineKeyboardButton("📢 القنوات المطلوبة", callback_data="admin:channels")],
@@ -209,9 +210,31 @@ def channel_keyboard(channels: list[dict]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
+
+def gift_claim_message(result: dict) -> str:
+    status = result.get("status")
+    if status == "claimed":
+        return (
+            "🎉 <b>مبروك! استلمت هديتك بنجاح</b>\n\n"
+            f"🎁 تمت إضافة <b>{fmt(result.get('points', 0))}</b> نقطة إلى رصيدك.\n"
+            f"💰 رصيدك الآن: <b>{fmt(result.get('balance', 0))}</b> نقطة."
+        )
+    if status == "already_claimed":
+        return "💛 لقد استلمت هذه الهدية من قبل. لا يمكن استخدام الرابط نفسه أكثر من مرة للحساب الواحد."
+    if status == "expired":
+        return "⛔ انتهى هذا الرابط! اكتمل عدد المستفيدين المحدد لهذه الهدية. 🎁"
+    if status == "user_not_found":
+        return "⚠️ تعذر العثور على حسابك. أرسل /start ثم افتح رابط الهدية مجدداً."
+    return "⚠️ رابط الهدية غير صالح أو لم يعد موجوداً."
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
-    ref_code = context.args[0] if context.args else ""
+    start_arg = context.args[0] if context.args else ""
+    gift_token = start_arg[5:] if start_arg.startswith("gift_") else ""
+    if gift_token:
+        context.user_data["pending_gift_token"] = gift_token
+    ref_code = "" if gift_token else start_arg
     profile, created, referrer = db.register_user(user.id, user.first_name or "", user.username or "", ref_code)
     if created and referrer:
         try:
@@ -233,6 +256,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not ok:
             await update.message.reply_text(channel_check_message(missing), reply_markup=channel_keyboard(missing))
             return
+    pending_gift = context.user_data.pop("pending_gift_token", None)
+    if pending_gift:
+        result = db.claim_gift(pending_gift, user.id)
+        await update.message.reply_text(gift_claim_message(result), parse_mode=ParseMode.HTML,
+                                        reply_markup=main_keyboard(user.id))
+        return
     if created:
         for aid in ADMIN_IDS:
             if aid != user.id:
@@ -266,6 +295,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data == "user:checksub":
         ok, missing = await check_required_channels(uid, context)
         if ok:
+            pending_gift = context.user_data.pop("pending_gift_token", None)
+            if pending_gift:
+                result = db.claim_gift(pending_gift, uid)
+                await q.edit_message_text(gift_claim_message(result), parse_mode=ParseMode.HTML,
+                                          reply_markup=main_keyboard(uid))
+                return
             try:
                 await q.edit_message_text("✅ تم التحقق من الاشتراك.")
             except BadRequest as exc:
@@ -441,6 +476,17 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data == "admin:panel":
         await q.edit_message_text("⚙️ <b>لوحة إدارة HAX_NON_ROOT</b>", parse_mode=ParseMode.HTML, reply_markup=admin_keyboard())
         return
+    if data == "admin:gift:create":
+        context.user_data.clear()
+        context.user_data["flow"] = "admin_gift_points"
+        await q.edit_message_text(
+            "🎁 <b>إنشاء رابط هدية جديد</b>\n\n"
+            "🌟 أرسل عدد النقاط التي سيحصل عليها كل شخص يستخدم الرابط.\n"
+            "مثال: 25",
+            parse_mode=ParseMode.HTML,
+            reply_markup=back_keyboard("admin:panel")
+        )
+        return
     if data == "admin:overview":
         try:
             result = await asyncio.to_thread(hax_api.overview)
@@ -578,6 +624,51 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await update.message.reply_text(f"✅ تم إنشاء {len(keys)} مفتاحاً على خادم HAX.\n\n" + "\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=admin_keyboard())
         except HaxApiError as exc:
             await update.message.reply_text(f"فشل إنشاء المفاتيح: {esc(exc)}", parse_mode=ParseMode.HTML, reply_markup=admin_keyboard())
+        return
+    if flow == "admin_gift_points":
+        if not message.isdigit() or not 1 <= int(message) <= 1000000:
+            await update.message.reply_text("⚠️ أرسل عدداً صحيحاً من 1 إلى 1000000 نقطة.")
+            return
+        context.user_data["gift_points"] = int(message)
+        context.user_data["flow"] = "admin_gift_limit"
+        await update.message.reply_text(
+            "👥 كم شخصاً كحد أقصى يمكنه استلام الهدية؟\n\n"
+            "مثال: 100 — بعد استلام 100 شخص، ينتهي الرابط تلقائياً. 🎁"
+        )
+        return
+    if flow == "admin_gift_limit":
+        if not message.isdigit() or not 1 <= int(message) <= 100000:
+            await update.message.reply_text("⚠️ أرسل عدداً صحيحاً من 1 إلى 100000 مستفيد.")
+            return
+        points = int(context.user_data.get("gift_points", 0))
+        max_claims = int(message)
+        context.user_data.clear()
+        try:
+            token = db.create_gift(points, max_claims)
+            bot_username = (await context.bot.get_me()).username
+            if not bot_username:
+                raise RuntimeError("تعذر تحديد اسم مستخدم البوت لإنشاء رابط الهدية.")
+            gift_url = f"https://t.me/{bot_username}?start=gift_{token}"
+            await update.message.reply_text(
+                "✅ <b>تم إنشاء رابط الهدية بنجاح!</b> 🎉\n\n"
+                f"🎁 الهدية لكل شخص: <b>{fmt(points)}</b> نقطة\n"
+                f"👥 الحد الأقصى للمستفيدين: <b>{fmt(max_claims)}</b> شخص\n"
+                "🔐 كل حساب يستطيع الاستلام مرة واحدة فقط.\n"
+                "⛔ بعد اكتمال العدد، سيظهر للآخرين أن الرابط انتهى.\n\n"
+                f"🌐 رابط الهدية:\n<code>{esc(gift_url)}</code>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🌐 فتح رابط الهدية", url=gift_url)],
+                    [InlineKeyboardButton("⬅️ لوحة الإدارة", callback_data="admin:panel")]
+                ])
+            )
+        except Exception as exc:
+            log.exception("Gift link creation failed")
+            await update.message.reply_text(
+                f"⚠️ تعذر إنشاء رابط الهدية: {esc(exc)}",
+                parse_mode=ParseMode.HTML,
+                reply_markup=admin_keyboard()
+            )
         return
     if flow == "admin_check_code":
         context.user_data.clear()
