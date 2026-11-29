@@ -7,7 +7,7 @@ from config import DATA_FILE
 
 _LOCK = threading.RLock()
 _DEFAULTS = {
-    "users": {}, "products": {},
+    "users": {}, "products": {}, "gifts": {},
     "settings": {
         "referral_points": 5, "daily_gift_points": 1, "daily_gift_cooldown": 86400,
         "key_durations": {"3600": 2, "10800": 4, "21600": 7, "43200": 12, "86400": 16, "604800": 45, "2592000": 120},
@@ -130,6 +130,76 @@ def record_product_sale(uid: int, product_id: str):
         })
         data["stats"]["products_sold"] += 1
     mutate(op)
+
+
+def create_gift(points: int, max_claims: int) -> str:
+    """Create a public gift link with a fixed number of claims."""
+    points = int(points)
+    max_claims = int(max_claims)
+    if not 1 <= points <= 1000000:
+        raise ValueError("نقاط الهدية يجب أن تكون بين 1 و 1000000.")
+    if not 1 <= max_claims <= 100000:
+        raise ValueError("عدد المستفيدين يجب أن يكون بين 1 و 100000.")
+
+    def op(data):
+        gifts = data.setdefault("gifts", {})
+        token = secrets.token_hex(6)
+        while token in gifts:
+            token = secrets.token_hex(6)
+        gifts[token] = {
+            "points": points,
+            "max_claims": max_claims,
+            "claimed_users": [],
+            "created_at": int(time.time()),
+            "active": True,
+        }
+        return token
+
+    return mutate(op)
+
+
+def claim_gift(token: str, uid: int) -> dict:
+    """Atomically award a public gift once per Telegram account, up to its cap."""
+    token = str(token or "").strip()
+    user_key = str(int(uid))
+
+    def op(data):
+        gift = data.setdefault("gifts", {}).get(token)
+        if not gift:
+            return {"status": "not_found"}
+
+        claimed_users = gift.setdefault("claimed_users", [])
+        if user_key in {str(value) for value in claimed_users}:
+            return {"status": "already_claimed"}
+
+        max_claims = max(1, int(gift.get("max_claims", 1)))
+        if not gift.get("active", True) or len(claimed_users) >= max_claims:
+            gift["active"] = False
+            return {"status": "expired"}
+
+        user = data["users"].get(user_key)
+        if not user:
+            return {"status": "user_not_found"}
+
+        points = max(1, int(gift.get("points", 1)))
+        user["points"] = int(user.get("points", 0)) + points
+        claimed_users.append(user_key)
+        data["stats"]["points_issued"] = int(data["stats"].get("points_issued", 0)) + points
+
+        remaining = max(0, max_claims - len(claimed_users))
+        if remaining == 0:
+            gift["active"] = False
+
+        return {
+            "status": "claimed",
+            "points": points,
+            "balance": int(user["points"]),
+            "claimed": len(claimed_users),
+            "max_claims": max_claims,
+            "remaining": remaining,
+        }
+
+    return mutate(op)
 
 def stats():
     data = load()
