@@ -494,6 +494,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 [InlineKeyboardButton("👁️ آخر الزوار", callback_data="admin:site:visitors"),
                  InlineKeyboardButton("🚫 قائمة المحظورين", callback_data="admin:site:bans")],
                 [InlineKeyboardButton("🔎 البحث عن زائر", callback_data="admin:site:search")],
+                [InlineKeyboardButton("🛡️ سجل الهجمات", callback_data="admin:site:attacks")],
                 [InlineKeyboardButton("➕ حظر IP يدوياً", callback_data="admin:site:ban"),
                  InlineKeyboardButton("🔄 تحديث", callback_data="admin:site:refresh")],
                 [InlineKeyboardButton("⬅️ لوحة الإدارة", callback_data="admin:panel")]
@@ -560,6 +561,69 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         except HaxApiError as exc:
             await q.edit_message_text(f"تعذر جلب قائمة الحظر: {esc(exc)}", parse_mode=ParseMode.HTML,
                                       reply_markup=back_keyboard("admin:site"))
+        return
+
+
+    if data == "admin:site:attacks":
+        try:
+            attacks = await asyncio.to_thread(hax_api.site_attacks, 12)
+            if not attacks:
+                await q.edit_message_text(
+                    "🛡️ <b>سجل الهجمات</b>\nلا توجد محاولات مصنفة حالياً.",
+                    parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site")
+                )
+                return
+            lines = []
+            rows = []
+            for item in attacks[:12]:
+                ip = str(item.get("ip", ""))
+                category = str(item.get("category", "unknown"))
+                severity = str(item.get("severity", "info"))
+                route = str(item.get("method", "GET")) + " " + str(item.get("route", "/"))
+                device = str(item.get("userAgent", "غير متاح"))[:110]
+                model = str(item.get("deviceModel", "") or item.get("platform", ""))[:80]
+                key = ("••••" + str(item.get("keySuffix")) + " · بصمة " + str(item.get("keyFingerprint", ""))) if item.get("keySuffix") else "لم يُرسل مفتاح"
+                lines.append(
+                    f"🚨 <b>{esc(category)}</b> · {esc(severity)}\n"
+                    f"🌐 IP: <code>{esc(ip)}</code>\n"
+                    f"📡 الطلب: <code>{esc(route[:130])}</code>\n"
+                    f"📱 الجهاز: {esc(model or 'غير متاح')}\n"
+                    f"🧭 المتصفح: {esc(device)}\n"
+                    f"🔑 المفتاح: {esc(key)}\n"
+                    f"🕒 الوقت: {esc(item.get('at', ''))}\n"
+                    f"الحالة: {'🚫 محظور' if item.get('banned') or item.get('autoBanned') else '🟡 مسجل'}"
+                )
+                if ip and not item.get("banned"):
+                    rows.append([InlineKeyboardButton(
+                        "🚫 حظر " + ip[:38],
+                        callback_data="admin:site:banip:" + ip
+                    )])
+            rows.append([InlineKeyboardButton("⬅️ رجوع", callback_data="admin:site")])
+            await q.edit_message_text(
+                "🛡️ <b>أحدث محاولات الهجوم</b>\n\n" + "\n\n".join(lines),
+                parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows)
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر جلب سجل الهجمات: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site")
+            )
+        return
+
+    if data.startswith("admin:site:banip:"):
+        ip = data.split(":", 3)[3]
+        try:
+            ipaddress.ip_address(ip)
+            await asyncio.to_thread(hax_api.ban_site_ip, ip, "حظر من سجل الهجمات")
+            await q.edit_message_text(
+                f"✅ تم حظر <code>{esc(ip)}</code> من الموقع ولوحات الإدارة.",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site")
+            )
+        except ValueError:
+            await q.edit_message_text("عنوان IP غير صالح.", reply_markup=back_keyboard("admin:site:attacks"))
+        except HaxApiError as exc:
+            await q.edit_message_text(f"تعذر الحظر: {esc(exc)}", parse_mode=ParseMode.HTML,
+                                      reply_markup=back_keyboard("admin:site:attacks"))
         return
 
     if data == "admin:site:search":
