@@ -73,4 +73,25 @@ class HaxApi:
     def check_key(self, code: str):
         return self._request("POST", "/api/check", auth=False, body={"code": code})
 
+    def site_overview(self):
+        return self._request("GET", "/api/admin/site/overview")
+
+    def site_visitors(self, limit: int = 30, search: str = ""):
+        from urllib.parse import urlencode
+        query = urlencode({"limit": max(1, min(100, int(limit))), "search": str(search)[:100]})
+        return self._request("GET", "/api/admin/site/visitors?" + query).get("visitors", [])
+
+    def site_bans(self):
+        return self._request("GET", "/api/admin/site/bans").get("bans", [])
+
+    def ban_site_ip(self, ip: str, reason: str = "حظر إداري"):
+        return self._request("POST", "/api/admin/site/bans", body={"ip": ip, "reason": reason})
+
+    def ban_site_visitor(self, visitor_id: str, reason: str = "حظر زائر من الموقع"):
+        return self._request("POST", f"/api/admin/site/visitors/{quote(visitor_id, safe='')}/ban", body={"reason": reason})
+
+    def unban_site_ip(self, ban_id: str):
+        return self._request("DELETE", f"/api/admin/site/bans/{quote(ban_id, safe='')}")
+
+
 hax_api = HaxApi()
