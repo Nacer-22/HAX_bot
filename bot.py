@@ -487,7 +487,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 f"📊 الزيارات: <b>{fmt(overview.get('visits', 0))}</b>\\n"
                 f"🗓️ زوار اليوم: <b>{fmt(overview.get('visitorsToday', 0))}</b>\\n"
                 f"⏱️ آخر 24 ساعة: <b>{fmt(overview.get('visitorsLast24Hours', 0))}</b>\\n"
-                f"🚫 عناوين IP المحظورة: <b>{fmt(overview.get('bannedIps', 0))}</b>",
+                f"🚫 عناوين IP المحظورة: <b>{fmt(overview.get('bannedIps', 0))}</b>\n"
                 f"🔒 الزوار المحظورون: <b>{fmt(overview.get('bannedVisitors', 0))}</b>"
             )
             await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
