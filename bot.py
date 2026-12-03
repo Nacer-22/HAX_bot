@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import html
 import io
+import ipaddress
 import json
 import logging
 import time
@@ -71,6 +72,7 @@ def back_keyboard(target: str = "menu:home") -> InlineKeyboardMarkup:
 def admin_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🎁 إنشاء رابط هدية 🌐", callback_data="admin:gift:create")],
+        [InlineKeyboardButton("🌍 زوار الموقع والحظر", callback_data="admin:site")],
         [InlineKeyboardButton("📈 نظرة عامة", callback_data="admin:overview"), InlineKeyboardButton("🔑 إنشاء مفاتيح", callback_data="admin:create")],
         [InlineKeyboardButton("📋 جميع المفاتيح", callback_data="admin:keys"), InlineKeyboardButton("🔎 فحص كود", callback_data="admin:check")],
         [InlineKeyboardButton("🔧 صيانة التطبيق", callback_data="admin:maintenance"), InlineKeyboardButton("📢 القنوات المطلوبة", callback_data="admin:channels")],
@@ -476,6 +478,125 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data == "admin:panel":
         await q.edit_message_text("⚙️ <b>لوحة إدارة HAX_NON_ROOT</b>", parse_mode=ParseMode.HTML, reply_markup=admin_keyboard())
         return
+    if data in ("admin:site", "admin:site:refresh"):
+        try:
+            overview = await asyncio.to_thread(hax_api.site_overview)
+            text = (
+                "🌍 <b>إدارة زوار موقع HAX_NON_ROOT</b>\\n\\n"
+                f"👁️ الزوار المسجلون: <b>{fmt(overview.get('uniqueVisitors', 0))}</b>\\n"
+                f"📊 الزيارات: <b>{fmt(overview.get('visits', 0))}</b>\\n"
+                f"🗓️ زوار اليوم: <b>{fmt(overview.get('visitorsToday', 0))}</b>\\n"
+                f"⏱️ آخر 24 ساعة: <b>{fmt(overview.get('visitorsLast24Hours', 0))}</b>\\n"
+                f"🚫 عناوين IP المحظورة: <b>{fmt(overview.get('bannedIps', 0))}</b>"
+            )
+            await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("👁️ آخر الزوار", callback_data="admin:site:visitors"),
+                 InlineKeyboardButton("🚫 قائمة المحظورين", callback_data="admin:site:bans")],
+                [InlineKeyboardButton("➕ حظر IP يدوياً", callback_data="admin:site:ban"),
+                 InlineKeyboardButton("🔄 تحديث", callback_data="admin:site:refresh")],
+                [InlineKeyboardButton("⬅️ لوحة الإدارة", callback_data="admin:panel")]
+            ]))
+        except HaxApiError as exc:
+            await q.edit_message_text(f"تعذر جلب إحصائيات الموقع: {esc(exc)}", parse_mode=ParseMode.HTML,
+                                      reply_markup=back_keyboard("admin:panel"))
+        return
+
+    if data == "admin:site:visitors":
+        try:
+            visitors = await asyncio.to_thread(hax_api.site_visitors, 8)
+            if not visitors:
+                await q.edit_message_text(
+                    "👁️ <b>زوار الموقع</b>\\nلا توجد زيارات مسجلة حتى الآن. تأكد من رفع ملفات ربط التتبع إلى استضافة الموقع.",
+                    parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site")
+                )
+                return
+            lines = []
+            rows = []
+            for item in visitors[:8]:
+                ip = str(item.get("ip", ""))
+                lines.append(
+                    f"• <code>{esc(ip)}</code> — {fmt(item.get('visitCount', 1))} زيارة\\n"
+                    f"  آخر ظهور: {esc(item.get('lastSeenAt', 'غير معروف'))}\\n"
+                    f"  الجهاز: {esc(item.get('userAgent', 'غير معروف')[:90])}"
+                )
+                if not item.get("isBanned") and item.get("id"):
+                    rows.append([InlineKeyboardButton(
+                        "🚫 حظر " + ip[:35],
+                        callback_data="admin:site:banv:" + str(item["id"])
+                    )])
+            rows.append([InlineKeyboardButton("⬅️ رجوع", callback_data="admin:site")])
+            await q.edit_message_text(
+                "👁️ <b>آخر زوار الموقع</b>\\n\\n" + "\\n\\n".join(lines),
+                parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows)
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(f"تعذر جلب الزوار: {esc(exc)}", parse_mode=ParseMode.HTML,
+                                      reply_markup=back_keyboard("admin:site"))
+        return
+
+    if data == "admin:site:bans":
+        try:
+            bans = await asyncio.to_thread(hax_api.site_bans)
+            rows = []
+            lines = []
+            for item in bans[:20]:
+                ip = str(item.get("ip", ""))
+                lines.append(
+                    f"🚫 <code>{esc(ip)}</code>\\n"
+                    f"السبب: {esc(item.get('reason', 'حظر إداري'))}\\n"
+                    f"التاريخ: {esc(item.get('createdAt', ''))}"
+                )
+                rows.append([InlineKeyboardButton(
+                    "✅ رفع الحظر عن " + ip[:30],
+                    callback_data="admin:site:unban:" + str(item.get("id", ""))
+                )])
+            rows.append([InlineKeyboardButton("⬅️ رجوع", callback_data="admin:site")])
+            await q.edit_message_text(
+                "🚫 <b>عناوين IP المحظورة</b>\\n\\n" + ("\\n\\n".join(lines) if lines else "لا توجد عناوين محظورة."),
+                parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows)
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(f"تعذر جلب قائمة الحظر: {esc(exc)}", parse_mode=ParseMode.HTML,
+                                      reply_markup=back_keyboard("admin:site"))
+        return
+
+    if data == "admin:site:ban":
+        context.user_data.clear()
+        context.user_data["flow"] = "admin_site_ban_ip"
+        await q.edit_message_text(
+            "🚫 <b>حظر عنوان IP</b>\\nأرسل عنوان IP ثم يمكن إضافة السبب بعد الرمز |\\n\\n"
+            "<code>192.0.2.10 | محاولات إساءة استخدام</code>",
+            parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site")
+        )
+        return
+
+    if data.startswith("admin:site:banv:"):
+        visitor_id = data.split(":", 3)[3]
+        try:
+            result = await asyncio.to_thread(hax_api.ban_site_visitor, visitor_id)
+            ip = result.get("ban", {}).get("ip", "الزائر")
+            await q.edit_message_text(
+                f"✅ تم حظر <code>{esc(ip)}</code> من دخول الموقع عبر عنوان IP.",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site")
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(f"تعذر حظر الزائر: {esc(exc)}", parse_mode=ParseMode.HTML,
+                                      reply_markup=back_keyboard("admin:site:visitors"))
+        return
+
+    if data.startswith("admin:site:unban:"):
+        ban_id = data.split(":", 3)[3]
+        try:
+            result = await asyncio.to_thread(hax_api.unban_site_ip, ban_id)
+            await q.edit_message_text(
+                f"✅ تم رفع الحظر عن <code>{esc(result.get('ip', ''))}</code>.",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site:bans")
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(f"تعذر رفع الحظر: {esc(exc)}", parse_mode=ParseMode.HTML,
+                                      reply_markup=back_keyboard("admin:site:bans"))
+        return
+
     if data == "admin:gift:create":
         context.user_data.clear()
         context.user_data["flow"] = "admin_gift_points"
@@ -669,6 +790,32 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 reply_markup=admin_keyboard()
             )
         return
+    if flow == "admin_site_ban_ip":
+        parts = message.split("|", 1)
+        ip = parts[0].strip()
+        reason = (parts[1].strip() if len(parts) > 1 else "حظر إداري").strip() or "حظر إداري"
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            await update.message.reply_text("⚠️ عنوان IP غير صالح. أرسل IPv4 أو IPv6 صحيحاً.")
+            return
+        context.user_data.clear()
+        try:
+            result = await asyncio.to_thread(hax_api.ban_site_ip, ip, reason[:200])
+            ban = result.get("ban", {})
+            await update.message.reply_text(
+                f"✅ تم حظر عنوان IP: <code>{esc(ban.get('ip', ip))}</code>\\n"
+                f"السبب: {esc(ban.get('reason', reason))}\\n"
+                "سيُمنع هذا العنوان من استخدام الموقع وخدمات التحقق.",
+                parse_mode=ParseMode.HTML, reply_markup=admin_keyboard()
+            )
+        except HaxApiError as exc:
+            await update.message.reply_text(
+                f"⚠️ تعذر حظر العنوان: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=admin_keyboard()
+            )
+        return
+
     if flow == "admin_check_code":
         context.user_data.clear()
         try:
