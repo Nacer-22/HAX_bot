@@ -73,6 +73,38 @@ class HaxApi:
     def check_key(self, code: str):
         return self._request("POST", "/api/check", auth=False, body={"code": code})
 
+    def subscription_config_status(self):
+        return self._request("GET", "/api/admin/subscription-config/status")
+
+    def replace_subscription_config(self, content: str):
+        headers = {"Accept": "application/json", "Content-Type": "text/plain; charset=utf-8"}
+        with self._lock:
+            if not self._token or time.time() >= self._token_expiry:
+                self._login()
+            headers["Authorization"] = f"Bearer {self._token}"
+        payload = content.encode("utf-8")
+        try:
+            response = self.session.put(
+                self.base_url + "/api/admin/subscription-config",
+                headers=headers, data=payload, timeout=45
+            )
+            data = response.json() if response.content else {}
+            if response.status_code == 401:
+                with self._lock:
+                    self._token = ""
+                    self._login()
+                    headers["Authorization"] = f"Bearer {self._token}"
+                response = self.session.put(
+                    self.base_url + "/api/admin/subscription-config",
+                    headers=headers, data=payload, timeout=45
+                )
+                data = response.json() if response.content else {}
+        except (requests.RequestException, ValueError) as exc:
+            raise HaxApiError(f"تعذر الاتصال بخادم HAX لتحديث ملف الاشتراك: {exc}") from exc
+        if not response.ok:
+            raise HaxApiError(str(data.get("error", f"خطأ الخادم HTTP {response.status_code}")))
+        return data if isinstance(data, dict) else {}
+
     def site_overview(self):
         return self._request("GET", "/api/admin/site/overview")
 
