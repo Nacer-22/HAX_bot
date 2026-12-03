@@ -684,8 +684,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await q.edit_message_text(
             "🗂️ <b>استبدال محتوى ملف الاشتراك</b>\n\n"
             "أرسل أي ملف كمستند، بأي اسم أو امتداد.\n"
-            "📁 سيُنسخ محتواه كما هو إلى <code>7WAY.json</code> دون فحص JSON أو تغيير التنسيق.\n"
-            "🔒 تُحفظ نسخة احتياطية مشفّرة من الملف الحالي قبل الاستبدال.\n"
+            "📁 سيُحفظ محتوى أي مستند ترسله كما هو في ملف الاشتراك النشط <code>7WAY.json</code>.\n"
+            "🔒 تُحفظ نسخة احتياطية مشفّرة تلقائياً قبل الاستبدال."
             "📦 الحد الأقصى: 4 ميغابايت.",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([[
@@ -737,8 +737,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 f"📁 مكان الحفظ: <code>{esc(result.get('path', '7WAY.json'))}</code>\n"
                 f"📦 الحجم: <b>{fmt(result.get('sizeBytes', 0))}</b> بايت\n"
                 f"💾 النسخة الاحتياطية المشفّرة: <code>{esc(result.get('backupId', 'تم إنشاؤها'))}</code>\n"
-                f"🔗 Commit: <code>{esc(str(result.get('commitSha', ''))[:12])}</code>\n\n"
-                "تم حفظ المحتوى كما وصل دون تحويله.",
+                "✅ تم حفظ المحتوى الأصلي على التخزين الدائم وأصبح الملف النشط الذي تُقدّمه بوابة HAPP.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=admin_keyboard()
             )
