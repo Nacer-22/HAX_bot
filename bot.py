@@ -895,27 +895,17 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             )
             return
 
+        # Accept any valid JSON structure; the backend still stores it as 7WAY.json.
         profiles = parsed if isinstance(parsed, list) else [parsed]
-        if not profiles or len(profiles) > 1000 or any(
-            not isinstance(profile, dict) or
-            not isinstance(profile.get("inbounds"), list) or
-            not isinstance(profile.get("outbounds"), list)
-            for profile in profiles
-        ):
-            await update.message.reply_text(
-                "⚠️ بنية الملف غير مدعومة. يجب أن يكون كائناً أو قائمة إعدادات، "
-                "وأن يحتوي كل إعداد على inbounds و outbounds كقوائم.\n"
-                "لم يتم تغيير 7WAY.json."
-            )
-            return
-
         remarks = []
         protocols = set()
         for profile in profiles:
+            if not isinstance(profile, dict):
+                continue
             value = str(profile.get("remarks") or "").strip()
             if value and value not in remarks:
                 remarks.append(value[:50])
-            for item in profile.get("outbounds", []):
+            for item in profile.get("outbounds", []) if isinstance(profile.get("outbounds"), list) else []:
                 if isinstance(item, dict) and item.get("protocol"):
                     protocols.add(str(item["protocol"])[:24])
         digest = __import__("hashlib").sha256(raw_bytes).hexdigest()[:16]
@@ -926,11 +916,11 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             "🧾 <b>فحص الملف اكتمل</b>\n\n"
             f"📄 الاسم: <code>{esc(filename[:100])}</code>\n"
             f"📦 الحجم: <b>{fmt(len(raw_bytes))}</b> بايت\n"
-            f"🧩 عدد الإعدادات: <b>{fmt(len(profiles))}</b>\n"
+            f"🧩 عدد العناصر العليا: <b>{fmt(len(profiles))}</b>\n"
             f"🔌 البروتوكولات: {esc(', '.join(sorted(protocols)) or 'غير محددة')}\n"
             f"🏷️ Remarks: {esc(', '.join(remarks[:5]) or 'غير محددة')}\n"
             f"🔐 بصمة الملف: <code>{digest}</code>\n\n"
-            "سيستبدل هذا الملف محتوى <code>7WAY.json</code> الحالي في مستودع الاشتراك. "
+            "سيستبدل هذا الملف محتوى <code>7WAY.json</code> الحالي، مهما كان شكل JSON. "
             "سيُحفظ الملف القديم كنسخة احتياطية مشفرة أولاً.\n\n"
             "هل تؤكد الاستبدال؟"
         )
