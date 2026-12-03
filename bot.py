@@ -487,11 +487,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 f"📊 الزيارات: <b>{fmt(overview.get('visits', 0))}</b>\\n"
                 f"🗓️ زوار اليوم: <b>{fmt(overview.get('visitorsToday', 0))}</b>\\n"
                 f"⏱️ آخر 24 ساعة: <b>{fmt(overview.get('visitorsLast24Hours', 0))}</b>\\n"
-                f"🚫 عناوين IP المحظورة: <b>{fmt(overview.get('bannedIps', 0))}</b>"
+                f"🚫 عناوين IP المحظورة: <b>{fmt(overview.get('bannedIps', 0))}</b>",
+                f"🔒 الزوار المحظورون: <b>{fmt(overview.get('bannedVisitors', 0))}</b>"
             )
             await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("👁️ آخر الزوار", callback_data="admin:site:visitors"),
                  InlineKeyboardButton("🚫 قائمة المحظورين", callback_data="admin:site:bans")],
+                [InlineKeyboardButton("🔎 البحث عن زائر", callback_data="admin:site:search")],
                 [InlineKeyboardButton("➕ حظر IP يدوياً", callback_data="admin:site:ban"),
                  InlineKeyboardButton("🔄 تحديث", callback_data="admin:site:refresh")],
                 [InlineKeyboardButton("⬅️ لوحة الإدارة", callback_data="admin:panel")]
@@ -558,6 +560,15 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         except HaxApiError as exc:
             await q.edit_message_text(f"تعذر جلب قائمة الحظر: {esc(exc)}", parse_mode=ParseMode.HTML,
                                       reply_markup=back_keyboard("admin:site"))
+        return
+
+    if data == "admin:site:search":
+        context.user_data.clear()
+        context.user_data["flow"] = "admin_site_search"
+        await q.edit_message_text(
+            "🔎 <b>البحث عن زائر</b>\\nأرسل عنوان IP أو جزءاً من اسم المتصفح/الجهاز:",
+            parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site")
+        )
         return
 
     if data == "admin:site:ban":
@@ -790,6 +801,44 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 reply_markup=admin_keyboard()
             )
         return
+    if flow == "admin_site_search":
+        context.user_data.clear()
+        query = message[:100]
+        try:
+            visitors = await asyncio.to_thread(hax_api.site_visitors, 20, query)
+            if not visitors:
+                await update.message.reply_text(
+                    "لم أجد زواراً يطابقون البحث.",
+                    reply_markup=back_keyboard("admin:site")
+                )
+                return
+            lines = []
+            rows = []
+            for item in visitors[:20]:
+                ip = str(item.get("ip", ""))
+                lines.append(
+                    f"• <code>{esc(ip)}</code> — {fmt(item.get('visitCount', 1))} زيارة\\n"
+                    f"آخر ظهور: {esc(item.get('lastSeenAt', ''))}\\n"
+                    f"الجهاز: {esc(item.get('userAgent', 'غير معروف')[:100])}\\n"
+                    f"الحالة: {'🚫 محظور' if item.get('isBanned') else '🟢 غير محظور'}"
+                )
+                if not item.get("isBanned") and item.get("id"):
+                    rows.append([InlineKeyboardButton(
+                        "🚫 حظر " + ip[:35],
+                        callback_data="admin:site:banv:" + str(item["id"])
+                    )])
+            rows.append([InlineKeyboardButton("⬅️ إدارة الزوار", callback_data="admin:site")])
+            await update.message.reply_text(
+                "🔎 <b>نتائج البحث</b>\\n\\n" + "\\n\\n".join(lines),
+                parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows)
+            )
+        except HaxApiError as exc:
+            await update.message.reply_text(
+                f"تعذر البحث: {esc(exc)}", parse_mode=ParseMode.HTML,
+                reply_markup=back_keyboard("admin:site")
+            )
+        return
+
     if flow == "admin_site_ban_ip":
         parts = message.split("|", 1)
         ip = parts[0].strip()
