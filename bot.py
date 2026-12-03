@@ -73,6 +73,7 @@ def admin_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🎁 إنشاء رابط هدية 🌐", callback_data="admin:gift:create")],
         [InlineKeyboardButton("🌍 زوار الموقع والحظر", callback_data="admin:site")],
+        [InlineKeyboardButton("🗂️ إدارة ملف اشتراك 7WAY.json", callback_data="admin:subscription:upload")],
         [InlineKeyboardButton("📈 نظرة عامة", callback_data="admin:overview"), InlineKeyboardButton("🔑 إنشاء مفاتيح", callback_data="admin:create")],
         [InlineKeyboardButton("📋 جميع المفاتيح", callback_data="admin:keys"), InlineKeyboardButton("🔎 فحص كود", callback_data="admin:check")],
         [InlineKeyboardButton("🔧 صيانة التطبيق", callback_data="admin:maintenance"), InlineKeyboardButton("📢 القنوات المطلوبة", callback_data="admin:channels")],
@@ -672,6 +673,77 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                                       reply_markup=back_keyboard("admin:site:bans"))
         return
 
+
+    if data == "admin:subscription:upload":
+        if not is_admin(uid):
+            await q.edit_message_text("⛔ هذا الإجراء للإدارة فقط.")
+            return
+        context.user_data.clear()
+        context.user_data["flow"] = "admin_subscription_json_upload"
+        await q.edit_message_text(
+            "🗂️ <b>تحديث ملف اشتراك الموقع</b>\n\n"
+            "أرسل الآن ملف JSON المراد استخدامه بدلاً من <code>7WAY.json</code>.\n"
+            "✅ سأفحص صحة الملف أولاً، ثم أعرض ملخصاً وأطلب تأكيدك قبل الاستبدال.\n"
+            "🔒 تُحفظ نسخة احتياطية مشفرة من الملف الحالي قبل أي تغيير.\n"
+            "📦 الحد الأقصى: 4 ميغابايت.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("❌ إلغاء", callback_data="admin:subscription:cancel")
+            ]])
+        )
+        return
+
+    if data == "admin:subscription:cancel":
+        if not is_admin(uid):
+            await q.edit_message_text("⛔ هذا الإجراء للإدارة فقط.")
+            return
+        context.user_data.clear()
+        await q.edit_message_text("تم إلغاء تحديث ملف الاشتراك.", reply_markup=admin_keyboard())
+        return
+
+    if data == "admin:subscription:confirm":
+        if not is_admin(uid):
+            await q.edit_message_text("⛔ هذا الإجراء للإدارة فقط.")
+            return
+        pending = context.user_data.get("pending_7way_json")
+        pending_at = float(context.user_data.get("pending_7way_at") or 0)
+        if not isinstance(pending, str) or not pending or time.time() - pending_at > 600:
+            context.user_data.clear()
+            await q.edit_message_text(
+                "انتهت صلاحية الملف المعلّق. ابدأ العملية وأرسل الملف من جديد.",
+                reply_markup=admin_keyboard()
+            )
+            return
+        context.user_data.pop("pending_7way_json", None)
+        context.user_data.pop("pending_7way_at", None)
+        context.user_data["flow"] = "admin_subscription_json_uploading"
+        await q.edit_message_text(
+            "⏳ جارٍ فحص النسخة الحالية وحفظ نسخة احتياطية مشفرة ثم تحديث <code>7WAY.json</code>...",
+            parse_mode=ParseMode.HTML
+        )
+        try:
+            result = await asyncio.to_thread(hax_api.replace_subscription_config, pending)
+            context.user_data.clear()
+            await q.edit_message_text(
+                "✅ <b>تم تحديث ملف الاشتراك بنجاح</b>\n\n"
+                f"📁 الملف: <code>{esc(result.get('path', '7WAY.json'))}</code>\n"
+                f"📦 الحجم: <b>{fmt(result.get('sizeBytes', 0))}</b> بايت\n"
+                f"👤 عدد الإعدادات: <b>{fmt(result.get('profiles', 1))}</b>\n"
+                f"💾 النسخة الاحتياطية المشفرة: <code>{esc(result.get('backupId', 'تم إنشاؤها'))}</code>\n"
+                f"🔗 Commit: <code>{esc(str(result.get('commitSha', ''))[:12])}</code>\n\n"
+                "ستستخدم طلبات اشتراك Happ الجديدة الملف المحدّث.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=admin_keyboard()
+            )
+        except HaxApiError as exc:
+            context.user_data.clear()
+            await q.edit_message_text(
+                f"⚠️ <b>لم يتم استبدال الملف</b>\n{esc(exc)}",
+                parse_mode=ParseMode.HTML,
+                reply_markup=admin_keyboard()
+            )
+        return
+
     if data == "admin:gift:create":
         context.user_data.clear()
         context.user_data["flow"] = "admin_gift_points"
@@ -779,6 +851,104 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         lines = [f"• {esc(c.get('title'))}: <code>{esc(c.get('chat_id'))}</code>" for c in channels]
         await q.edit_message_text("📢 <b>القنوات المطلوبة</b>\n\n" + ("\n".join(lines) if lines else "لا توجد قنوات مطلوبة.") + "\n\nلإضافة قناة أرسل /addchannel متبوعاً بمعرفها.", parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:panel"))
         return
+
+
+
+async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Accept a replacement subscription JSON only from an authorized admin."""
+    user = update.effective_user
+    if not user or not is_admin(user.id):
+        if update.message:
+            await update.message.reply_text("⛔ رفع ملفات الإعداد متاح للإدارة فقط.")
+        return
+
+    if context.user_data.get("flow") != "admin_subscription_json_upload":
+        return
+
+    document = update.message.document if update.message else None
+    if document is None:
+        return
+    filename = str(document.file_name or "")
+    if not filename.lower().endswith(".json"):
+        await update.message.reply_text("⚠️ أرسل ملفاً امتداده .json فقط.")
+        return
+    if document.file_size is not None and document.file_size > 4 * 1024 * 1024:
+        await update.message.reply_text("⚠️ حجم الملف أكبر من 4 ميغابايت. لم يتم تحميله.")
+        return
+
+    try:
+        telegram_file = await context.bot.get_file(document.file_id)
+        raw_bytes = bytes(await telegram_file.download_as_bytearray())
+        if not raw_bytes or len(raw_bytes) > 4 * 1024 * 1024:
+            await update.message.reply_text("⚠️ الملف فارغ أو يتجاوز الحد المسموح (4 ميغابايت).")
+            return
+        try:
+            content = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            await update.message.reply_text("⚠️ يجب أن يكون الملف محفوظاً بترميز UTF-8.")
+            return
+        try:
+            parsed = json.loads(content)
+        except json.JSONDecodeError as exc:
+            await update.message.reply_text(
+                f"⚠️ ملف JSON غير صالح عند السطر {exc.lineno} والعمود {exc.colno}. لم يتغير الملف الأصلي."
+            )
+            return
+
+        profiles = parsed if isinstance(parsed, list) else [parsed]
+        if not profiles or len(profiles) > 1000 or any(
+            not isinstance(profile, dict) or
+            not isinstance(profile.get("inbounds"), list) or
+            not isinstance(profile.get("outbounds"), list)
+            for profile in profiles
+        ):
+            await update.message.reply_text(
+                "⚠️ بنية الملف غير مدعومة. يجب أن يكون كائناً أو قائمة إعدادات، "
+                "وأن يحتوي كل إعداد على inbounds و outbounds كقوائم.\n"
+                "لم يتم تغيير 7WAY.json."
+            )
+            return
+
+        remarks = []
+        protocols = set()
+        for profile in profiles:
+            value = str(profile.get("remarks") or "").strip()
+            if value and value not in remarks:
+                remarks.append(value[:50])
+            for item in profile.get("outbounds", []):
+                if isinstance(item, dict) and item.get("protocol"):
+                    protocols.add(str(item["protocol"])[:24])
+        digest = __import__("hashlib").sha256(raw_bytes).hexdigest()[:16]
+        context.user_data["pending_7way_json"] = content
+        context.user_data["pending_7way_at"] = time.time()
+        context.user_data["flow"] = "admin_subscription_json_confirm"
+        summary = (
+            "🧾 <b>فحص الملف اكتمل</b>\n\n"
+            f"📄 الاسم: <code>{esc(filename[:100])}</code>\n"
+            f"📦 الحجم: <b>{fmt(len(raw_bytes))}</b> بايت\n"
+            f"🧩 عدد الإعدادات: <b>{fmt(len(profiles))}</b>\n"
+            f"🔌 البروتوكولات: {esc(', '.join(sorted(protocols)) or 'غير محددة')}\n"
+            f"🏷️ Remarks: {esc(', '.join(remarks[:5]) or 'غير محددة')}\n"
+            f"🔐 بصمة الملف: <code>{digest}</code>\n\n"
+            "سيستبدل هذا الملف محتوى <code>7WAY.json</code> الحالي في مستودع الاشتراك. "
+            "سيُحفظ الملف القديم كنسخة احتياطية مشفرة أولاً.\n\n"
+            "هل تؤكد الاستبدال؟"
+        )
+        await update.message.reply_text(
+            summary,
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ تأكيد واستبدال 7WAY.json", callback_data="admin:subscription:confirm")],
+                [InlineKeyboardButton("❌ إلغاء", callback_data="admin:subscription:cancel")]
+            ])
+        )
+    except Exception as exc:
+        log.exception("Could not receive the subscription JSON")
+        await update.message.reply_text(
+            f"⚠️ تعذر قراءة الملف: {esc(exc)}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=admin_keyboard()
+        )
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1159,6 +1329,7 @@ def main() -> None:
     application.add_handler(CommandHandler("removechannel", remove_channel))
     application.add_handler(CommandHandler("cancel", cancel_flow))
     application.add_handler(CallbackQueryHandler(on_callback))
+    application.add_handler(MessageHandler(filters.Document.ALL, on_document))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     application.add_error_handler(error_handler)
     log.info("Starting %s for %s", BOT_BRAND, OWNER_BRAND)
