@@ -1,0 +1,24 @@
+name: HAX Bot Subscription Upload Checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "bot.py"
+      - "hax_api.py"
+      - "requirements.txt"
+      - ".github/workflows/subscription-upload-checks.yml"
+  workflow_dispatch:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Check Python syntax
+        run: python -m py_compile bot.py hax_api.py
