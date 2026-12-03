@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import html
 import io
 import ipaddress
@@ -679,12 +680,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await q.edit_message_text("⛔ هذا الإجراء للإدارة فقط.")
             return
         context.user_data.clear()
-        context.user_data["flow"] = "admin_subscription_json_upload"
+        context.user_data["flow"] = "admin_subscription_file_upload"
         await q.edit_message_text(
-            "🗂️ <b>تحديث ملف اشتراك الموقع</b>\n\n"
-            "أرسل الآن ملف JSON المراد استخدامه بدلاً من <code>7WAY.json</code>.\n"
-            "✅ سأفحص صحة الملف أولاً، ثم أعرض ملخصاً وأطلب تأكيدك قبل الاستبدال.\n"
-            "🔒 تُحفظ نسخة احتياطية مشفرة من الملف الحالي قبل أي تغيير.\n"
+            "🗂️ <b>استبدال محتوى ملف الاشتراك</b>\n\n"
+            "أرسل أي ملف كمستند، بأي اسم أو امتداد.\n"
+            "📁 سيُنسخ محتواه كما هو إلى <code>7WAY.json</code> دون فحص JSON أو تغيير التنسيق.\n"
+            "🔒 تُحفظ نسخة احتياطية مشفّرة من الملف الحالي قبل الاستبدال.\n"
             "📦 الحد الأقصى: 4 ميغابايت.",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([[
@@ -705,33 +706,39 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if not is_admin(uid):
             await q.edit_message_text("⛔ هذا الإجراء للإدارة فقط.")
             return
-        pending = context.user_data.get("pending_7way_json")
-        pending_at = float(context.user_data.get("pending_7way_at") or 0)
+        pending = context.user_data.get("pending_subscription_file_b64")
+        filename = str(context.user_data.get("pending_subscription_filename") or "uploaded-file.bin")
+        content_type = str(context.user_data.get("pending_subscription_mime") or "application/octet-stream")
+        pending_at = float(context.user_data.get("pending_subscription_at") or 0)
         if not isinstance(pending, str) or not pending or time.time() - pending_at > 600:
             context.user_data.clear()
             await q.edit_message_text(
-                "انتهت صلاحية الملف المعلّق. ابدأ العملية وأرسل الملف من جديد.",
+                "انتهت صلاحية الملف المعلّق. أرسل الملف من جديد.",
                 reply_markup=admin_keyboard()
             )
             return
-        context.user_data.pop("pending_7way_json", None)
-        context.user_data.pop("pending_7way_at", None)
-        context.user_data["flow"] = "admin_subscription_json_uploading"
+        context.user_data.pop("pending_subscription_file_b64", None)
+        context.user_data.pop("pending_subscription_filename", None)
+        context.user_data.pop("pending_subscription_mime", None)
+        context.user_data.pop("pending_subscription_at", None)
+        context.user_data["flow"] = "admin_subscription_file_uploading"
         await q.edit_message_text(
-            "⏳ جارٍ فحص النسخة الحالية وحفظ نسخة احتياطية مشفرة ثم تحديث <code>7WAY.json</code>...",
+            "⏳ جارٍ حفظ نسخة احتياطية مشفّرة ثم استبدال محتوى <code>7WAY.json</code>...",
             parse_mode=ParseMode.HTML
         )
         try:
-            result = await asyncio.to_thread(hax_api.replace_subscription_config, pending)
+            result = await asyncio.to_thread(
+                hax_api.replace_subscription_config, pending, filename, content_type
+            )
             context.user_data.clear()
             await q.edit_message_text(
-                "✅ <b>تم تحديث ملف الاشتراك بنجاح</b>\n\n"
-                f"📁 الملف: <code>{esc(result.get('path', '7WAY.json'))}</code>\n"
+                "✅ <b>تم استبدال محتوى الملف بنجاح</b>\n\n"
+                f"📁 الملف المستلم: <code>{esc(filename[:100])}</code>\n"
+                f"📁 مكان الحفظ: <code>{esc(result.get('path', '7WAY.json'))}</code>\n"
                 f"📦 الحجم: <b>{fmt(result.get('sizeBytes', 0))}</b> بايت\n"
-                f"👤 عدد الإعدادات: <b>{fmt(result.get('profiles', 1))}</b>\n"
-                f"💾 النسخة الاحتياطية المشفرة: <code>{esc(result.get('backupId', 'تم إنشاؤها'))}</code>\n"
+                f"💾 النسخة الاحتياطية المشفّرة: <code>{esc(result.get('backupId', 'تم إنشاؤها'))}</code>\n"
                 f"🔗 Commit: <code>{esc(str(result.get('commitSha', ''))[:12])}</code>\n\n"
-                "ستستخدم طلبات اشتراك Happ الجديدة الملف المحدّث.",
+                "تم حفظ المحتوى كما وصل دون تحويله.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=admin_keyboard()
             )
@@ -855,77 +862,53 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Accept a replacement subscription JSON only from an authorized admin."""
+    """Accept any file sent as a Telegram document from an authorized admin."""
     user = update.effective_user
     if not user or not is_admin(user.id):
         if update.message:
-            await update.message.reply_text("⛔ رفع ملفات الإعداد متاح للإدارة فقط.")
+            await update.message.reply_text("⛔ رفع الملفات متاح للإدارة فقط.")
         return
 
-    if context.user_data.get("flow") != "admin_subscription_json_upload":
+    if context.user_data.get("flow") != "admin_subscription_file_upload":
         return
 
     document = update.message.document if update.message else None
     if document is None:
         return
-    filename = str(document.file_name or "")
-    if not filename.lower().endswith(".json"):
-        await update.message.reply_text("⚠️ أرسل ملفاً امتداده .json فقط.")
-        return
+
+    filename = str(document.file_name or "uploaded-file.bin").replace("\\", "_").replace("/", "_")[:160]
     if document.file_size is not None and document.file_size > 4 * 1024 * 1024:
-        await update.message.reply_text("⚠️ حجم الملف أكبر من 4 ميغابايت. لم يتم تحميله.")
+        await update.message.reply_text("حجم الملف يتجاوز الحد المسموح (4 ميغابايت).")
         return
 
     try:
         telegram_file = await context.bot.get_file(document.file_id)
         raw_bytes = bytes(await telegram_file.download_as_bytearray())
-        if not raw_bytes or len(raw_bytes) > 4 * 1024 * 1024:
-            await update.message.reply_text("⚠️ الملف فارغ أو يتجاوز الحد المسموح (4 ميغابايت).")
+        if not raw_bytes:
+            await update.message.reply_text("الملف فارغ، أرسل ملفاً آخر.")
             return
-        try:
-            content = raw_bytes.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            await update.message.reply_text("⚠️ يجب أن يكون الملف محفوظاً بترميز UTF-8.")
-            return
-        try:
-            parsed = json.loads(content)
-        except json.JSONDecodeError as exc:
-            await update.message.reply_text(
-                f"⚠️ ملف JSON غير صالح عند السطر {exc.lineno} والعمود {exc.colno}. لم يتغير الملف الأصلي."
-            )
+        if len(raw_bytes) > 4 * 1024 * 1024:
+            await update.message.reply_text("حجم الملف يتجاوز الحد المسموح (4 ميغابايت).")
             return
 
-        # Accept any valid JSON structure; the backend still stores it as 7WAY.json.
-        profiles = parsed if isinstance(parsed, list) else [parsed]
-        remarks = []
-        protocols = set()
-        for profile in profiles:
-            if not isinstance(profile, dict):
-                continue
-            value = str(profile.get("remarks") or "").strip()
-            if value and value not in remarks:
-                remarks.append(value[:50])
-            for item in profile.get("outbounds", []) if isinstance(profile.get("outbounds"), list) else []:
-                if isinstance(item, dict) and item.get("protocol"):
-                    protocols.add(str(item["protocol"])[:24])
+        file_b64 = base64.b64encode(raw_bytes).decode("ascii")
+        content_type = str(document.mime_type or "application/octet-stream")[:120]
         digest = __import__("hashlib").sha256(raw_bytes).hexdigest()[:16]
-        context.user_data["pending_7way_json"] = content
-        context.user_data["pending_7way_at"] = time.time()
-        context.user_data["flow"] = "admin_subscription_json_confirm"
-        summary = (
-            "🧾 <b>فحص الملف اكتمل</b>\n\n"
-            f"📄 الاسم: <code>{esc(filename[:100])}</code>\n"
-            f"📦 الحجم: <b>{fmt(len(raw_bytes))}</b> بايت\n"
-            f"🧩 عدد العناصر العليا: <b>{fmt(len(profiles))}</b>\n"
-            f"🔌 البروتوكولات: {esc(', '.join(sorted(protocols)) or 'غير محددة')}\n"
-            f"🏷️ Remarks: {esc(', '.join(remarks[:5]) or 'غير محددة')}\n"
-            f"🔐 بصمة الملف: <code>{digest}</code>\n\n"
-            "سيستبدل هذا الملف محتوى <code>7WAY.json</code> الحالي، مهما كان شكل JSON. "
-            "سيُحفظ الملف القديم كنسخة احتياطية مشفرة أولاً.\n\n"
-            "هل تؤكد الاستبدال؟"
-        )
+        context.user_data["pending_subscription_file_b64"] = file_b64
+        context.user_data["pending_subscription_filename"] = filename
+        context.user_data["pending_subscription_mime"] = content_type
+        context.user_data["pending_subscription_at"] = time.time()
+        context.user_data["flow"] = "admin_subscription_file_confirm"
+
         await update.message.reply_text(
-            summary,
+            "📥 <b>تم استلام الملف</b>\n\n"
+            f"📄 الاسم: <code>{esc(filename)}</code>\n"
+            f"🧾 النوع: <code>{esc(content_type)}</code>\n"
+            f"📦 الحجم: <b>{fmt(len(raw_bytes))}</b> بايت\n"
+            f"🔐 البصمة: <code>{digest}</code>\n\n"
+            "سيُنسخ محتوى هذا الملف كما هو إلى <code>7WAY.json</code>، "
+            "مع حفظ نسخة احتياطية مشفّرة من المحتوى السابق.\n\n"
+            "هل تؤكد الاستبدال؟",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("✅ تأكيد واستبدال 7WAY.json", callback_data="admin:subscription:confirm")],
@@ -933,9 +916,9 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             ])
         )
     except Exception as exc:
-        log.exception("Could not receive the subscription JSON")
+        log.exception("Could not receive subscription file")
         await update.message.reply_text(
-            f"⚠️ تعذر قراءة الملف: {esc(exc)}",
+            f"⚠️ تعذر استلام الملف: {esc(exc)}",
             parse_mode=ParseMode.HTML,
             reply_markup=admin_keyboard()
         )
