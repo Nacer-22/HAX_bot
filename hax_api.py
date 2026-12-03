@@ -1,5 +1,7 @@
 """Client for the user's existing HAX_RESELLER service."""
 from __future__ import annotations
+import base64
+import binascii
 import threading
 import time
 from urllib.parse import quote
@@ -76,13 +78,27 @@ class HaxApi:
     def subscription_config_status(self):
         return self._request("GET", "/api/admin/subscription-config/status")
 
-    def replace_subscription_config(self, content: str):
-        headers = {"Accept": "application/json", "Content-Type": "text/plain; charset=utf-8"}
+    def replace_subscription_config(self, content_base64: str, filename: str = "uploaded-file.bin",
+                                     content_type: str = "application/octet-stream"):
+        try:
+            payload = base64.b64decode(content_base64, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise HaxApiError("تعذر تجهيز الملف المرسل.") from exc
+        if not payload:
+            raise HaxApiError("الملف فارغ.")
+        if len(payload) > 4 * 1024 * 1024:
+            raise HaxApiError("حجم الملف يتجاوز 4 ميغابايت.")
+
+        headers = {
+            "Accept": "application/json",
+            "Content-Type": "application/octet-stream",
+            "X-HAX-Original-Filename": quote(str(filename)[:160], safe=""),
+            "X-HAX-Original-Mime-Type": quote(str(content_type)[:120], safe=""),
+        }
         with self._lock:
             if not self._token or time.time() >= self._token_expiry:
                 self._login()
             headers["Authorization"] = f"Bearer {self._token}"
-        payload = content.encode("utf-8")
         try:
             response = self.session.put(
                 self.base_url + "/api/admin/subscription-config",
