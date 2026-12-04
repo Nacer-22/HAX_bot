@@ -1733,6 +1733,8 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 def main() -> None:
+    storage_info = db.initialize()
+    log.info("Persistent storage ready via %s; users=%s", storage_info["mode"], storage_info["users"])
     application = Application.builder().token(BOT_TOKEN).build()
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("admin", admin_command))

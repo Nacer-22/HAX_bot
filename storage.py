@@ -3,7 +3,8 @@ from __future__ import annotations
 import copy, json, os, secrets, threading, time
 from pathlib import Path
 from typing import Any, Callable
-from config import DATA_FILE
+import requests
+from config import DATA_FILE, BOT_STORAGE_URL, BOT_STORAGE_SECRET
 
 _LOCK = threading.RLock()
 _DEFAULTS = {
@@ -26,27 +27,118 @@ def _normalize(data: dict) -> dict:
         data["stats"].setdefault(key, value)
     return data
 
-def load() -> dict:
+_REMOTE_CACHE: dict | None = None
+_INITIALIZED = False
+
+
+def _read_local() -> dict:
+    path = Path(DATA_FILE)
+    if not path.exists():
+        return copy.deepcopy(_DEFAULTS)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("JSON root must be an object")
+        return _normalize(data)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"تعذرت قراءة قاعدة بيانات البوت المحلية: {exc}") from exc
+
+
+def _remote_request(method: str, payload: dict | None = None) -> dict:
+    if not BOT_STORAGE_URL or len(BOT_STORAGE_SECRET) < 48:
+        raise RuntimeError("إعداد التخزين البعيد غير مكتمل.")
+    try:
+        response = requests.request(
+            method,
+            BOT_STORAGE_URL,
+            headers={"X-Hax-Bot-Storage-Secret": BOT_STORAGE_SECRET},
+            json=payload,
+            timeout=(8, 45),
+        )
+        if not response.ok:
+            raise RuntimeError(f"خادم التخزين أعاد HTTP {response.status_code}.")
+        result = response.json()
+        if not isinstance(result, dict):
+            raise RuntimeError("خادم التخزين أعاد استجابة غير صالحة.")
+        return result
+    except requests.RequestException as exc:
+        raise RuntimeError(f"تعذر الاتصال بمخزن بيانات البوت: {exc.__class__.__name__}") from exc
+    except ValueError as exc:
+        raise RuntimeError("استجابة مخزن بيانات البوت ليست JSON صالحاً.") from exc
+
+
+def _remote_save(data: dict) -> None:
+    result = _remote_request("PUT", {"data": data})
+    if result.get("ok") is not True:
+        raise RuntimeError("لم يؤكد مخزن بيانات البوت حفظ البيانات.")
+
+
+def initialize() -> dict:
+    """Initialize persistent storage and safely migrate the existing local JSON once."""
+    global _REMOTE_CACHE, _INITIALIZED
     with _LOCK:
+        if not BOT_STORAGE_URL:
+            data = _read_local()
+            path = Path(DATA_FILE)
+            if not path.exists():
+                save(data)
+            _INITIALIZED = True
+            return {"mode": "local", "users": len(data.get("users", {}))}
+
+        response = _remote_request("GET")
+        if response.get("exists") is True:
+            data = response.get("data")
+            if not isinstance(data, dict):
+                raise RuntimeError("المخزن البعيد يحتوي بيانات غير صالحة؛ لم يتم استبدالها.")
+            data = _normalize(data)
+            _REMOTE_CACHE = copy.deepcopy(data)
+            _INITIALIZED = True
+            return {"mode": "remote", "users": len(data.get("users", {}))}
+
+        # Only the first boot with an empty remote store migrates the local file.
+        # The original local file is intentionally left untouched as a recovery copy.
+        data = _read_local()
+        _remote_save(data)
+        _REMOTE_CACHE = copy.deepcopy(data)
+        _INITIALIZED = True
+        return {"mode": "remote-migrated", "users": len(data.get("users", {}))}
+
+
+def load() -> dict:
+    global _REMOTE_CACHE
+    with _LOCK:
+        if BOT_STORAGE_URL:
+            if not _INITIALIZED:
+                initialize()
+            if _REMOTE_CACHE is None:
+                raise RuntimeError("مخزن بيانات البوت لم تتم تهيئته.")
+            return copy.deepcopy(_REMOTE_CACHE)
+
+        data = _read_local()
         path = Path(DATA_FILE)
         if not path.exists():
-            data = copy.deepcopy(_DEFAULTS)
             save(data)
-            return data
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict): raise ValueError("JSON root must be an object")
-            return _normalize(data)
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            raise RuntimeError(f"تعذرت قراءة قاعدة بيانات البوت: {exc}") from exc
+        return data
+
 
 def save(data: dict) -> None:
+    global _REMOTE_CACHE
     with _LOCK:
+        normalized = _normalize(copy.deepcopy(data))
+        if BOT_STORAGE_URL:
+            if not _INITIALIZED:
+                initialize()
+            # Do not silently fall back to the small local volume if remote storage fails.
+            _remote_save(normalized)
+            _REMOTE_CACHE = copy.deepcopy(normalized)
+            return
+
         path = Path(DATA_FILE)
         path.parent.mkdir(parents=True, exist_ok=True)
         temp = path.with_name(path.name + ".tmp")
-        temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        temp.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(temp, path)
+
 
 def mutate(operation: Callable[[dict], Any]) -> Any:
     with _LOCK:

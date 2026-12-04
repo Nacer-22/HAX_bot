@@ -30,7 +30,7 @@
 | `HAX_API_BASE_URL` | عنوان خدمة HAX_RESELLER |
 | `HAX_ADMIN_USERNAME` | اسم مستخدم مدير HAX |
 | `HAX_ADMIN_PASSWORD` | كلمة مرور مدير HAX |
-| `DATA_FILE` | مسار قاعدة بيانات البوت على التخزين الدائم |
+| `DATA_FILE` | ملف المصدر المحلي الذي يستخدم للترحيل/الاستعادة فقط عند تفعيل التخزين البعيد |\n| `BOT_STORAGE_URL` | مسار واجهة التخزين الخاصة في HAX_RESELLER |\n| `BOT_STORAGE_SECRET` | سر مشترك مع HAX_RESELLER عبر مرجع Railway، لا تضعه في GitHub |
 | `SUPPORT_CHANNEL` | رابط قناة الدعم (اختياري) |
 
 تم التحقق من عنوان HAX الافتراضي مع إعدادات خدمة Railway الحالية: `https://haxreseller-production.up.railway.app`. إذا نشرت البوت داخل مشروع Railway نفسه، يمكنك ضبط متغيري الدخول دون نسخ كلمة المرور يدوياً باستخدام مراجع المتغيرات: `HAX_ADMIN_USERNAME=${{HAX_RESELLER.ADMIN_USERNAME}}` و `HAX_ADMIN_PASSWORD=${{HAX_RESELLER.ADMIN_PASSWORD}}`. عدّل عنوان API إذا تغير نطاق الخدمة.
@@ -48,12 +48,13 @@ python bot.py
 
 ## النشر على Railway
 
-1. أنشئ مشروع Worker من هذا المستودع.
-2. أضف Volume واربطه بالمسار `/data`.
-3. اضبط المتغيرات أعلاه في Railway Variables، ولا ترفع `.env`.
-4. اجعل `DATA_FILE=/data/hax_non_root_bot.json`.
-5. أمر التشغيل مضبوط في `railway.json` على `python bot.py`.
-6. بعد ظهور سجل بدء البوت، أرسل `/start` ثم `/admin` من حساب Telegram المدرج في `ADMIN_IDS`.
+1. اربط خدمة البوت بالمستودع `Nacer-22/HAX_bot` في مشروع Railway.
+2. اضبط المتغيرات أعلاه في Railway Variables، ولا ترفع `.env`.
+3. استخدم `BOT_STORAGE_URL=https://haxreseller-production.up.railway.app/api/private/bot-storage`.
+4. اربط `BOT_STORAGE_SECRET` بمرجع Railway: `${{HAX_RESELLER.BOT_STORAGE_SECRET}}`.
+5. لا يحتاج البوت إلى Volume كبير؛ عند أول تشغيل تُنقل قاعدة JSON المحلية إلى مخزن HAX_RESELLER الدائم تلقائياً، وتبقى النسخة المحلية دون حذف.
+6. أمر التشغيل مضبوط في `railway.json` على `python bot.py`.
+7. بعد ظهور سجل `Persistent storage ready`، أرسل `/start` ثم `/admin` من حساب Telegram المدرج في `ADMIN_IDS`.
 
 ## واجهات HAX المستخدمة
 
@@ -67,3 +68,15 @@ python bot.py
 - `PATCH /api/admin/settings/maintenance`
 
 لا يستخدم هذا المشروع خدمات Firebase أو Val Town التابعة لمشروع المصدر. بيانات المفاتيح تُدار من HAX_RESELLER، بينما تخزن قاعدة JSON المحلية معلومات نقاط Telegram والمتجر وملكية المفاتيح داخل البوت.
+
+
+## التخزين الدائم خارج قرص البوت
+
+يستطيع البوت حفظ قاعدة المستخدمين والنقاط والإحالات والمنتجات والهدايا والإعدادات في ملف مستقل على Volume خدمة HAX_RESELLER. تتطلب هذه الميزة متغيري `BOT_STORAGE_URL` و`BOT_STORAGE_SECRET` في خدمة البوت، ومتغير `BOT_STORAGE_SECRET` نفسه في خدمة HAX_RESELLER. استخدم مرجع Railway بين الخدمتين ولا تكشف قيمة السر.
+
+عند أول تشغيل:
+- إذا كان المخزن المركزي فارغاً، يقرأ البوت ملف `DATA_FILE` الحالي ويرحّل محتواه كما هو.
+- إذا كانت هناك بيانات مركزية بالفعل، يستخدمها ولا يستبدلها بالملف المحلي.
+- لا يحذف الملف المحلي ولا يغير محتواه.
+- كل تحديث يُحفظ ذرياً في مساحة HAX_RESELLER الدائمة، مع الاحتفاظ بنسخة سابقة `.bak`.
+- عند تعذر الاتصال بالمخزن المركزي يتوقف التحديث برسالة خطأ بدلاً من حفظ بيانات جديدة في قرص محلي صغير منفصل.

@@ -30,6 +30,14 @@ HAX_API_BASE_URL = os.getenv(
 HAX_ADMIN_USERNAME = os.getenv("HAX_ADMIN_USERNAME", "").strip()
 HAX_ADMIN_PASSWORD = os.getenv("HAX_ADMIN_PASSWORD", "")
 DATA_FILE = os.getenv("DATA_FILE", "data.json").strip() or "data.json"
+BOT_STORAGE_URL = os.getenv("BOT_STORAGE_URL", "").strip().rstrip("/")
+BOT_STORAGE_SECRET = os.getenv("BOT_STORAGE_SECRET", "").strip()
+if bool(BOT_STORAGE_URL) != bool(BOT_STORAGE_SECRET):
+    raise RuntimeError("BOT_STORAGE_URL and BOT_STORAGE_SECRET must be configured together.")
+if BOT_STORAGE_URL and not BOT_STORAGE_URL.startswith("https://"):
+    raise RuntimeError("BOT_STORAGE_URL must use HTTPS.")
+if BOT_STORAGE_URL and len(BOT_STORAGE_SECRET) < 48:
+    raise RuntimeError("BOT_STORAGE_SECRET must contain at least 48 characters.")
 SUPPORT_CHANNEL = os.getenv("SUPPORT_CHANNEL", "").strip()
 BOT_BRAND = "HAX_NON_ROOT"
 OWNER_BRAND = "Nacer_22"
