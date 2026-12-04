@@ -127,6 +127,28 @@ class HaxApi:
     def site_overview(self):
         return self._request("GET", "/api/admin/site/overview")
 
+    def security_overview(self):
+        return self._request("GET", "/api/admin/security/overview")
+
+    def security_events(self, limit: int = 30):
+        return self._request(
+            "GET",
+            "/api/admin/security/events?limit=" + str(max(1, min(100, int(limit))))
+        ).get("events", [])
+
+    def security_devices(self):
+        return self._request("GET", "/api/admin/security/devices").get("devices", [])
+
+    def create_security_backup(self):
+        return self._request("POST", "/api/admin/security/backup", body={}).get("backup", {})
+
+    def unlink_security_device(self, key_id: str):
+        return self._request(
+            "POST",
+            f"/api/admin/security/keys/{quote(str(key_id), safe='')}/unlink",
+            body={}
+        )
+
     def site_visitors(self, limit: int = 30, search: str = ""):
         from urllib.parse import urlencode
         query = urlencode({"limit": max(1, min(100, int(limit))), "search": str(search)[:100]})
