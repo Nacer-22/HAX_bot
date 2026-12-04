@@ -786,7 +786,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             for key in matched[:8]:
                 if key.get("id"):
                     rows.append([InlineKeyboardButton(
-                        "🔑 تعطيل المفتاح " + str(key.get("code", ""))[-4:],
+                        "⛔ إظهار رسالة انتهاء المفتاح " + str(key.get("code", ""))[-4:],
                         callback_data="admin:key:disable:" + str(key["id"])
                     )])
             rows.extend([
@@ -907,7 +907,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                     )])
                 if item.get("matchedKeyId"):
                     rows.append([InlineKeyboardButton(
-                        "🔑 تعطيل المفتاح " + str(item.get("keySuffix") or "")[-4:],
+                        "⛔ إظهار رسالة انتهاء المفتاح " + str(item.get("keySuffix") or "")[-4:],
                         callback_data="admin:site:banattackkey:" + str(item.get("id") or "")
                     )])
             rows.append([InlineKeyboardButton("⬅️ رجوع", callback_data="admin:site")])
@@ -929,15 +929,15 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             code = str(result.get("code") or "مفتاح غير معروف")
             owner = str(result.get("owner") or "غير معروف")
             await q.edit_message_text(
-                "🔒 <b>تم تعطيل المفتاح بنجاح</b>\\n\\n"
+                "⛔ <b>تم تفعيل رسالة انتهاء الصلاحية للمفتاح</b>\\n\\n"
                 f"🔑 المفتاح: <code>{esc(code)}</code>\\n"
                 f"👤 المالك: <b>{esc(owner)}</b>\\n"
-                "لن يستطيع المفتاح اجتياز التحقق بعد الآن. هذا الإجراء لا يحظر IP.",
+                "لم تتغير حالة تفعيل المفتاح. ستظهر رسالة الانتهاء الفرنسية عند محاولة استخدامه.",
                 parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site:attacks")
             )
         except HaxApiError as exc:
             await q.edit_message_text(
-                f"تعذر تعطيل المفتاح: {esc(exc)}",
+                f"تعذر ربط رسالة الانتهاء بالمفتاح: {esc(exc)}",
                 parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site:attacks")
             )
         return
@@ -1141,16 +1141,17 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data == "admin:keys:disabled":
         try:
             keys = await asyncio.to_thread(hax_api.list_keys)
-            disabled = [item for item in keys if item.get("isActive") is False or str(item.get("status", "")).lower() in ("disabled", "banned", "inactive")]
+            disabled = [item for item in keys if item.get("isActive") is False or item.get("accessMessageBlocked") or str(item.get("status", "")).lower() in ("disabled", "banned", "inactive")]
             if not disabled:
-                await q.edit_message_text("✅ لا توجد مفاتيح معطلة حالياً.", reply_markup=back_keyboard("admin:site"))
+                await q.edit_message_text("✅ لا توجد مفاتيح موقوفة أو مرتبطة برسالة رفض حالياً.", reply_markup=back_keyboard("admin:site"))
                 return
             rows = []
-            lines = ["🔑 <b>المفاتيح المعطلة</b>"]
+            lines = ["🔑 <b>المفاتيح الموقوفة / رسائل الرفض</b>"]
             for item in disabled[:20]:
                 code = str(item.get("code", ""))
-                lines.append(f"• <code>{esc(code)}</code>\nالمالك: <b>{esc(server_key_owner(item))}</b>")
-                rows.append([InlineKeyboardButton("♻️ إعادة تفعيل " + code[-8:], callback_data="admin:key:enable:" + str(item.get("id", "")) )])
+                state = "رسالة انتهاء مخصصة" if item.get("accessMessageBlocked") else "تعطيل عادي"
+                lines.append(f"• <code>{esc(code)}</code>\nالمالك: <b>{esc(server_key_owner(item))}</b>\nالحالة: {esc(state)}")
+                rows.append([InlineKeyboardButton("♻️ إزالة الرفض / إعادة السماح " + code[-8:], callback_data="admin:key:enable:" + str(item.get("id", "")) )])
             rows.append([InlineKeyboardButton("⬅️ زوار الموقع", callback_data="admin:site")])
             await q.edit_message_text("\n\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
         except HaxApiError as exc:
@@ -1160,11 +1161,14 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data.startswith("admin:key:disable:"):
         key_id = data.split(":", 3)[3]
         try:
-            result = await asyncio.to_thread(hax_api.set_key_active, key_id, False)
+            result = await asyncio.to_thread(hax_api.set_key_expired_message, key_id)
             key = result.get("key", {})
             await q.edit_message_text(
-                f"🔒 تم تعطيل المفتاح <code>{esc(key.get('code', key_id))}</code>.\\n"
-                f"المالك: <b>{esc(server_key_owner(key))}</b>",
+                "⛔ <b>تم ربط المفتاح برسالة انتهاء الصلاحية</b>\\n"
+                f"🔑 المفتاح: <code>{esc(key.get('code', key_id))}</code>\\n"
+                f"👤 المالك: <b>{esc(server_key_owner(key))}</b>\\n"
+                "✅ لم تتغير حالة تفعيل المفتاح. ستظهر الرسالة التالية عند محاولة استخدامه:\\n"
+                "<code>Votre clé a expiré. Veuillez en acheter une nouvelle ⛔</code>",
                 parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site:attacks")
             )
         except HaxApiError as exc:
@@ -1180,7 +1184,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             result = await asyncio.to_thread(hax_api.set_key_active, key_id, True)
             key = result.get("key", {})
             await q.edit_message_text(
-                f"✅ تمت إعادة تفعيل الكود <code>{esc(key.get('code', key_id))}</code>.\nالمالك: <b>{esc(server_key_owner(key))}</b>",
+                f"✅ تمت إزالة رسالة الرفض وإعادة السماح بالكود <code>{esc(key.get('code', key_id))}</code>.\nالمالك: <b>{esc(server_key_owner(key))}</b>",
                 parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:keys:disabled")
             )
         except HaxApiError as exc:
