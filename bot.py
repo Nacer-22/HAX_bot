@@ -714,14 +714,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 route = str(item.get("method", "GET")) + " " + str(item.get("route", "/"))
                 device = str(item.get("userAgent", "غير متاح"))[:110]
                 model = str(item.get("deviceModel", "") or item.get("platform", ""))[:80]
-                key = ("••••" + str(item.get("keySuffix")) + " · بصمة " + str(item.get("keyFingerprint", ""))) if item.get("keySuffix") else "لم يُرسل مفتاح"
+                key = str(item.get("attemptedKey") or "لم يُرسل مفتاح")
+                registered_device = str(item.get("registeredDeviceModel") or "غير متاح")
                 lines.append(
                     f"🚨 <b>{esc(category)}</b> · {esc(severity)}\n"
                     f"🌐 IP: <code>{esc(ip)}</code>\n"
                     f"📡 الطلب: <code>{esc(route[:130])}</code>\n"
-                    f"📱 الجهاز: {esc(model or 'غير متاح')}\n"
+                    f"📱 الجهاز المسجل على المفتاح: {esc(registered_device)}\n"
+                    f"📱 جهاز المحاولة: {esc(model or 'غير متاح')}\n"
                     f"🧭 المتصفح: {esc(device)}\n"
-                    f"🔑 المفتاح: {esc(key)}\n"
+                    f"🔑 المفتاح الكامل: <code>{esc(key)}</code>\n"
                     f"🕒 الوقت: {esc(item.get('at', ''))}\n"
                     f"الحالة: {'🚫 محظور' if item.get('banned') or item.get('autoBanned') else '🟡 مسجل'}"
                 )
@@ -739,6 +741,23 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await q.edit_message_text(
                 f"تعذر جلب سجل الهجمات: {esc(exc)}",
                 parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site")
+            )
+        return
+
+    if data.startswith("admin:site:banattack:"):
+        attack_id = data.split(":", 3)[3]
+        try:
+            result = await asyncio.to_thread(hax_api.ban_site_attack, attack_id)
+            ip = str(result.get("ip") or result.get("ban", {}).get("ip") or "عنوان غير معروف")
+            await q.edit_message_text(
+                f"✅ تم حظر عنوان IP <code>{esc(ip)}</code> حظراً دائماً.\\n"
+                "لن ينتهي هذا الحظر تلقائياً بعد 24 ساعة. يمكن رفعه يدوياً من قائمة المحظورين.",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site:bans")
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر تنفيذ الحظر الدائم: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site:attacks")
             )
         return
 
