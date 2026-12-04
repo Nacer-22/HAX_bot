@@ -718,7 +718,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 lines.append(
                     f"• <code>{esc(ip)}</code> — {fmt(item.get('visitCount', 1))} زيارة\\n"
                     f"  آخر ظهور: {esc(item.get('lastSeenAt', 'غير معروف'))}\\n"
-                    f"  الجهاز: {esc(item.get('userAgent', 'غير معروف')[:90])}"
+                    f"  الجهاز: {esc(item.get('deviceModel') or item.get('userAgent', 'غير معروف')[:90])} · {esc(item.get('platform') or '')}"
                 )
                 if item.get("id"):
                     rows.append([InlineKeyboardButton(
@@ -782,6 +782,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             rows = []
             if ip and not visitor.get("isBanned"):
                 rows.append([InlineKeyboardButton("🚫 حظر هذا IP", callback_data="admin:site:banip:" + ip)])
+            for key in matched[:8]:
+                if key.get("id"):
+                    rows.append([InlineKeyboardButton(
+                        "🔑 تعطيل المفتاح " + str(key.get("code", ""))[-4:],
+                        callback_data="admin:key:disable:" + str(key["id"])
+                    )])
             rows.extend([
                 [InlineKeyboardButton("🚫 قائمة المحظورين / رفع الحظر", callback_data="admin:site:bans")],
                 [InlineKeyboardButton("⬅️ آخر الزوار", callback_data="admin:site:visitors")]
@@ -895,8 +901,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 )
                 if ip and not item.get("banned"):
                     rows.append([InlineKeyboardButton(
-                        "🚫 حظر " + ip[:38],
+                        "🚫 حظر IP " + ip[:32],
                         callback_data="admin:site:banip:" + ip
+                    )])
+                if item.get("matchedKeyId"):
+                    rows.append([InlineKeyboardButton(
+                        "🔑 تعطيل المفتاح " + str(item.get("keySuffix") or "")[-4:],
+                        callback_data="admin:site:banattackkey:" + str(item.get("id") or "")
                     )])
             rows.append([InlineKeyboardButton("⬅️ رجوع", callback_data="admin:site")])
             await q.edit_message_text(
@@ -907,6 +918,26 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await q.edit_message_text(
                 f"تعذر جلب سجل الهجمات: {esc(exc)}",
                 parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site")
+            )
+        return
+
+    if data.startswith("admin:site:banattackkey:"):
+        attack_id = data.split(":", 3)[3]
+        try:
+            result = await asyncio.to_thread(hax_api.ban_site_attack_key, attack_id)
+            code = str(result.get("code") or "مفتاح غير معروف")
+            owner = str(result.get("owner") or "غير معروف")
+            await q.edit_message_text(
+                "🔒 <b>تم تعطيل المفتاح بنجاح</b>\\n\\n"
+                f"🔑 المفتاح: <code>{esc(code)}</code>\\n"
+                f"👤 المالك: <b>{esc(owner)}</b>\\n"
+                "لن يستطيع المفتاح اجتياز التحقق بعد الآن. هذا الإجراء لا يحظر IP.",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site:attacks")
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر تعطيل المفتاح: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site:attacks")
             )
         return
 
