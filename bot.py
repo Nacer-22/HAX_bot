@@ -522,6 +522,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("👁️ آخر الزوار", callback_data="admin:site:visitors"),
                  InlineKeyboardButton("🚫 قائمة المحظورين", callback_data="admin:site:bans")],
+                [InlineKeyboardButton("📱 الأجهزة المحظورة مع IP والكود", callback_data="admin:site:blocked_devices")],
                 [InlineKeyboardButton("🔎 البحث عن زائر", callback_data="admin:site:search")],
                 [InlineKeyboardButton("🔓 رفع حظر IP بالعنوان", callback_data="admin:site:unban_ip"),
                  InlineKeyboardButton("🔑 المفاتيح المعطلة", callback_data="admin:keys:disabled")],
@@ -622,6 +623,50 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await q.edit_message_text("\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
         except HaxApiError as exc:
             await q.edit_message_text(f"تعذر جلب تفاصيل الزائر: {esc(exc)}", parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site:visitors"))
+        return
+
+    if data == "admin:site:blocked_devices":
+        try:
+            devices = await asyncio.to_thread(hax_api.site_blocked_devices)
+            if not devices:
+                await q.edit_message_text(
+                    "📱 <b>الأجهزة المحظورة</b>\nلا توجد أجهزة مرتبطة بحظر نشط حالياً.",
+                    parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site")
+                )
+                return
+            lines = ["📱 <b>جميع الأجهزة المحظورة</b>"]
+            rows = []
+            for item in devices[:12]:
+                ip = str(item.get("ip") or "غير متاح")
+                device = str(item.get("deviceName") or "جهاز غير معروف")[:100]
+                platform = str(item.get("platform") or "")[:50]
+                code = str(item.get("code") or "")
+                owner = str(item.get("codeOwner") or "")
+                lines.append(
+                    f"📱 <b>{esc(device)}</b>{(' · ' + esc(platform)) if platform else ''}\n"
+                    f"🌐 IP: <code>{esc(ip)}</code>\n"
+                    f"🔑 الكود: <code>{esc(code)}</code>" if code else
+                    f"📱 <b>{esc(device)}</b>{(' · ' + esc(platform)) if platform else ''}\n"
+                    f"🌐 IP: <code>{esc(ip)}</code>\n🔑 الكود: غير مسجل"
+                )
+                if code and owner:
+                    lines.append(f"👤 مالك الكود: <b>{esc(owner)}</b>")
+                lines.append(
+                    f"🚫 السبب: {esc(item.get('reason') or 'حظر أمني')}\n"
+                    f"🕒 تاريخ الحظر: {esc(item.get('bannedAt') or item.get('createdAt') or 'غير معروف')}"
+                )
+                if item.get("banId"):
+                    rows.append([InlineKeyboardButton(
+                        "🔓 رفع حظر " + ip[:28],
+                        callback_data="admin:site:unban:" + str(item["banId"])
+                    )])
+            rows.append([InlineKeyboardButton("🔄 تحديث القائمة", callback_data="admin:site:blocked_devices")])
+            rows.append([InlineKeyboardButton("⬅️ رجوع", callback_data="admin:site")])
+            await q.edit_message_text("\n\n".join(lines)[:3900], parse_mode=ParseMode.HTML,
+                                      reply_markup=InlineKeyboardMarkup(rows))
+        except HaxApiError as exc:
+            await q.edit_message_text(f"تعذر جلب الأجهزة المحظورة: {esc(exc)}",
+                                      parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site"))
         return
 
     if data == "admin:site:bans":
