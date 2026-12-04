@@ -141,6 +141,12 @@ class HaxApi:
     def site_attacks(self, limit: int = 30):
         return self._request("GET", "/api/admin/security/attacks?limit=" + str(max(1, min(100, int(limit))))).get("attacks", [])
 
+    def ban_site_attack(self, attack_id: str):
+        return self._request(
+            "POST",
+            f"/api/admin/security/attacks/{quote(str(attack_id), safe='')}/ban",
+            body={}
+        )
 
     def ban_site_ip(self, ip: str, reason: str = "حظر إداري"):
         return self._request("POST", "/api/admin/site/bans", body={"ip": ip, "reason": reason})
