@@ -108,7 +108,8 @@ def admin_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("👥 المستخدمون", callback_data="admin:users"), InlineKeyboardButton("💰 تعديل النقاط", callback_data="admin:give")],
         [InlineKeyboardButton("🛍️ إضافة منتج", callback_data="admin:addproduct"), InlineKeyboardButton("📦 إدارة المنتجات", callback_data="admin:products")],
         [InlineKeyboardButton("📣 رسالة جماعية", callback_data="admin:broadcast"), InlineKeyboardButton("💾 نسخة احتياطية", callback_data="admin:backup")],
-        [InlineKeyboardButton("📊 إحصائيات البوت", callback_data="admin:stats")],
+        [InlineKeyboardButton("🛡️ مركز الحماية", callback_data="admin:security"),
+         InlineKeyboardButton("📊 إحصائيات البوت", callback_data="admin:stats")],
         [InlineKeyboardButton("⬅️ القائمة الرئيسية", callback_data="menu:home")],
     ])
 
@@ -506,6 +507,171 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     if data == "admin:panel":
         await q.edit_message_text("⚙️ <b>لوحة إدارة HAX_NON_ROOT</b>", parse_mode=ParseMode.HTML, reply_markup=admin_keyboard())
+        return
+
+    if data in ("admin:security", "admin:security:refresh"):
+        try:
+            health, overview = await asyncio.gather(
+                asyncio.to_thread(hax_api.health),
+                asyncio.to_thread(hax_api.security_overview)
+            )
+            latest = overview.get("latestBackup") or {}
+            latest_label = str(latest.get("createdAt") or "لا توجد نسخة بعد")
+            status = "🟢 متصل" if health.get("ok") else "🔴 غير متاح"
+            text = (
+                "🛡️ <b>مركز حماية HAX_NON_ROOT</b>\\n\\n"
+                f"🌐 خادم المفاتيح: <b>{status}</b>\\n"
+                f"🔑 المفاتيح: <b>{fmt(overview.get('keys', 0))}</b>\\n"
+                f"✅ النشطة: <b>{fmt(overview.get('activeKeys', 0))}</b>\\n"
+                f"📱 أجهزة Happ المرتبطة: <b>{fmt(overview.get('deviceBound', 0))}</b>\\n"
+                f"⚠️ محاولات فاشلة خلال 24 ساعة: <b>{fmt(overview.get('recentFailedAttempts', 0))}</b>\\n"
+                f"🧾 سجلات التدقيق: <b>{fmt(overview.get('auditCount', 0))}</b>\\n"
+                f"🔔 تنبيهات Telegram: <b>{'مفعلة' if overview.get('telegramConfigured') else 'غير مضبوطة'}</b>\\n"
+                f"💾 تشفير النسخ الاحتياطية: <b>{'مفعل' if overview.get('backupConfigured') else 'غير مضبوط'}</b>\\n"
+                f"🗄️ أحدث نسخة: <code>{esc(latest_label)}</code>\\n"
+                f"🧹 الاحتفاظ بالنسخ: <b>{fmt(overview.get('backupRetention', 30))}</b>"
+            )
+            await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📱 الأجهزة والارتباطات", callback_data="admin:security:devices")],
+                [InlineKeyboardButton("🧾 سجل تغييرات الإدارة", callback_data="admin:security:events")],
+                [InlineKeyboardButton("💾 إنشاء نسخة احتياطية مشفرة", callback_data="admin:security:backup")],
+                [InlineKeyboardButton("🔄 تحديث الحالة", callback_data="admin:security:refresh")],
+                [InlineKeyboardButton("⬅️ لوحة الإدارة", callback_data="admin:panel")]
+            ]))
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر فتح مركز الحماية: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:panel")
+            )
+        return
+
+    if data == "admin:security:devices":
+        try:
+            devices = await asyncio.to_thread(hax_api.security_devices)
+            if not devices:
+                await q.edit_message_text(
+                    "📱 <b>الأجهزة والارتباطات</b>\\nلا توجد مفاتيح أو أجهزة مسجلة حالياً.",
+                    parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:security")
+                )
+                return
+            lines = ["📱 <b>الأجهزة المرتبطة بالمفاتيح</b>"]
+            rows = []
+            for item in devices[:12]:
+                suffix = str(item.get("keySuffix") or "----")
+                state = str(item.get("status") or "غير معروف")
+                model = str(item.get("deviceModel") or "لم يتم تفعيل المفتاح")
+                platform = str(item.get("platform") or "")
+                last_seen = str(item.get("lastSeenAt") or item.get("activatedAt") or "لم يُستخدم بعد")
+                hwid = "🔐 ربط Happ مؤكد" if item.get("happHwidBound") else "🟡 لم يُربط HWID بعد"
+                lines.append(
+                    f"🔑 المفتاح: <code>••••{esc(suffix)}</code> · {esc(state)}\\n"
+                    f"📱 الجهاز: <b>{esc(model[:90])}</b>{(' · ' + esc(platform)) if platform else ''}\\n"
+                    f"{hwid}\\n"
+                    f"🕒 آخر استخدام: {esc(last_seen)}"
+                )
+                if item.get("id") and item.get("deviceModel"):
+                    rows.append([InlineKeyboardButton(
+                        "♻️ إلغاء ربط الجهاز للمفتاح ••••" + suffix,
+                        callback_data="admin:security:unlink:" + str(item["id"])
+                    )])
+            rows.extend([
+                [InlineKeyboardButton("🔄 تحديث", callback_data="admin:security:devices")],
+                [InlineKeyboardButton("⬅️ مركز الحماية", callback_data="admin:security")]
+            ])
+            await q.edit_message_text(
+                "\\n\\n".join(lines)[:3900],
+                parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows)
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر جلب الأجهزة: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:security")
+            )
+        return
+
+    if data.startswith("admin:security:unlink:"):
+        key_id = data.split(":", 3)[3]
+        await q.edit_message_text(
+            "⚠️ <b>تأكيد إلغاء ربط الجهاز</b>\\n"
+            "سيُلغى تفعيل الجهاز الحالي ويُبطل رابط Happ القديم. سيحتاج صاحب المفتاح إلى إدخاله وتفعيله من جديد.\\n"
+            "هل تريد المتابعة؟",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ نعم، إلغاء الربط", callback_data="admin:security:unlinkconfirm:" + key_id)],
+                [InlineKeyboardButton("❌ تراجع", callback_data="admin:security:devices")]
+            ])
+        )
+        return
+
+    if data.startswith("admin:security:unlinkconfirm:"):
+        key_id = data.split(":", 3)[3]
+        try:
+            result = await asyncio.to_thread(hax_api.unlink_security_device, key_id)
+            await q.edit_message_text(
+                f"✅ تم إلغاء ربط الجهاز.\\nعدد التفعيلات المحذوفة: <b>{fmt(result.get('unlinkedDevices', 0))}</b>",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:security:devices")
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر إلغاء ربط الجهاز: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:security:devices")
+            )
+        return
+
+    if data == "admin:security:events":
+        try:
+            events = await asyncio.to_thread(hax_api.security_events, 20)
+            if not events:
+                await q.edit_message_text(
+                    "🧾 <b>سجل تغييرات الإدارة</b>\\nلا توجد أحداث مسجلة.",
+                    parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:security")
+                )
+                return
+            lines = ["🧾 <b>آخر تغييرات الإدارة والنظام</b>"]
+            for item in events[:16]:
+                actor = str(item.get("actorRole") or "system")
+                event = str(item.get("eventType") or "event")
+                target = str(item.get("targetType") or "system")
+                stamp = str(item.get("at") or "")
+                metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+                extra = []
+                if metadata.get("keySuffix"):
+                    extra.append("المفتاح ••••" + str(metadata["keySuffix"]))
+                if metadata.get("reason"):
+                    extra.append("السبب " + str(metadata["reason"]))
+                lines.append(
+                    f"• <b>{esc(event)}</b>\\n"
+                    f"👤 المنفذ: {esc(actor)} · الهدف: {esc(target)}\\n"
+                    f"🕒 {esc(stamp)}" +
+                    (("\\nℹ️ " + esc(" · ".join(extra))) if extra else "")
+                )
+            await q.edit_message_text(
+                "\\n\\n".join(lines)[:3900],
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:security")
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر جلب سجل التغييرات: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:security")
+            )
+        return
+
+    if data == "admin:security:backup":
+        try:
+            backup = await asyncio.to_thread(hax_api.create_security_backup)
+            await q.edit_message_text(
+                "✅ <b>تم إنشاء نسخة احتياطية مشفرة لخادم HAX</b>\\n\\n"
+                f"🗂️ الملف: <code>{esc(backup.get('id', 'غير معروف'))}</code>\\n"
+                f"📦 الحجم: <b>{fmt(backup.get('sizeBytes', 0))}</b> بايت\\n"
+                f"🕒 الوقت: {esc(backup.get('createdAt', ''))}\\n\\n"
+                "🔐 النسخة محفوظة في تخزين الخادم ومشفرة. يمكنك متابعة حالتها من مركز الحماية.",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:security")
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر إنشاء النسخة الاحتياطية: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:security")
+            )
         return
     if data in ("admin:site", "admin:site:refresh"):
         try:
