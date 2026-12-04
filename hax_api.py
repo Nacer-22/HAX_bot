@@ -72,6 +72,9 @@ class HaxApi:
         }).get("keys", [])
     def reset_key(self, key_id: str):
         return self._request("POST", f"/api/admin/keys/{quote(key_id, safe='')}/reset", body={})
+
+    def set_key_active(self, key_id: str, active: bool):
+        return self._request("PATCH", f"/api/admin/keys/{quote(key_id, safe='')}", body={"isActive": bool(active)})
     def check_key(self, code: str):
         return self._request("POST", "/api/check", auth=False, body={"code": code})
 
