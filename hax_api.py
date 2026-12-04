@@ -170,6 +170,13 @@ class HaxApi:
             body={}
         )
 
+    def ban_site_attack_key(self, attack_id: str):
+        return self._request(
+            "POST",
+            f"/api/admin/security/attacks/{quote(str(attack_id), safe='')}/ban-key",
+            body={}
+        )
+
     def ban_site_ip(self, ip: str, reason: str = "حظر إداري"):
         return self._request("POST", "/api/admin/site/bans", body={"ip": ip, "reason": reason})
 
