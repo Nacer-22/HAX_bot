@@ -764,7 +764,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             lines = [
                 "👤 <b>تفاصيل زائر الموقع</b>",
                 f"🌐 IP: <code>{esc(ip)}</code>",
-                f"📱 الجهاز: {esc(visitor.get('userAgent', 'غير معروف')[:140])}",
+                f"📱 الجهاز: {esc(visitor.get('deviceModel') or visitor.get('userAgent', 'غير معروف')[:140])}",
+                f"🧭 النظام: {esc(visitor.get('platform') or 'غير معروف')}",
                 f"📄 الصفحة: <code>{esc(visitor.get('page', '/'))}</code>",
                 f"👁️ الزيارات: <b>{fmt(visitor.get('visitCount', 1))}</b>",
                 f"🕒 آخر ظهور: {esc(visitor.get('lastSeenAt', 'غير معروف'))}",
@@ -1154,6 +1155,23 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await q.edit_message_text("\n\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
         except HaxApiError as exc:
             await q.edit_message_text(f"تعذر جلب المفاتيح: {esc(exc)}", parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site"))
+        return
+
+    if data.startswith("admin:key:disable:"):
+        key_id = data.split(":", 3)[3]
+        try:
+            result = await asyncio.to_thread(hax_api.set_key_active, key_id, False)
+            key = result.get("key", {})
+            await q.edit_message_text(
+                f"🔒 تم تعطيل المفتاح <code>{esc(key.get('code', key_id))}</code>.\\n"
+                f"المالك: <b>{esc(server_key_owner(key))}</b>",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site:attacks")
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر تعطيل المفتاح: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:site:visitor")
+            )
         return
 
     if data.startswith("admin:key:enable:"):
