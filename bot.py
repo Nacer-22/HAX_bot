@@ -1192,7 +1192,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 )
                 suffix = str(item.get("codeSuffix") or "----")
                 lines.append(
-                    f"• <code>HAX-****-****-{esc(suffix)}</code> — {esc(status)}\\n"
+                    f"• <code>HAX-****-{esc(suffix)}</code> — {esc(status)}\\n"
                     f"  المدة: {esc(item.get('durationLabel') or 'غير معروفة')}\\n"
                     f"  الانتهاء: {esc(item.get('expiresAt') or 'يبدأ عند أول تفعيل')}"
                 )
