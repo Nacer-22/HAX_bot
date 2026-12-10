@@ -102,6 +102,7 @@ def admin_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("🎁 إنشاء رابط هدية 🌐", callback_data="admin:gift:create")],
         [InlineKeyboardButton("🌍 زوار الموقع والحظر", callback_data="admin:site")],
         [InlineKeyboardButton("🗂️ إدارة ملف اشتراك 7WAY.json", callback_data="admin:subscription:upload")],
+        [InlineKeyboardButton("🔐 مفاتيح موقع HAPP REDLINE", callback_data="admin:happ-site")],
         [InlineKeyboardButton("📈 نظرة عامة", callback_data="admin:overview"), InlineKeyboardButton("🔑 إنشاء مفاتيح", callback_data="admin:create")],
         [InlineKeyboardButton("📋 جميع المفاتيح", callback_data="admin:keys"), InlineKeyboardButton("🔎 فحص كود", callback_data="admin:check")],
         [InlineKeyboardButton("🔧 صيانة التطبيق", callback_data="admin:maintenance"), InlineKeyboardButton("📢 القنوات المطلوبة", callback_data="admin:channels")],
@@ -1125,6 +1126,142 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         except HaxApiError as exc:
             await q.edit_message_text(f"تعذر جلب الإحصائيات: {esc(exc)}", parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:panel"))
         return
+    if data == "admin:happ-site":
+        try:
+            keys = await asyncio.to_thread(hax_api.list_happ_site_keys)
+            active = sum(1 for item in keys if item.get("isActive") and item.get("status") != "EXPIRED")
+            await q.edit_message_text(
+                "🔐 <b>مفاتيح موقع HAPP REDLINE فقط</b>\\n\\n"
+                f"إجمالي الأكواد: <b>{fmt(len(keys))}</b>\\n"
+                f"الأكواد المتاحة/النشطة: <b>{fmt(active)}</b>\\n\\n"
+                "الصيغة: <code>HAX-XXXX-XXXX</code>\\n"
+                "هذه الأكواد لا تعمل في مشروع HAX_NON_ROOT ولا تظهر للموزعين.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("➕ إنشاء أكواد للموقع", callback_data="admin:happ:create")],
+                    [InlineKeyboardButton("📋 إدارة أكواد الموقع", callback_data="admin:happ:keys")],
+                    [InlineKeyboardButton("🔄 تحديث", callback_data="admin:happ-site")],
+                    [InlineKeyboardButton("⬅️ لوحة الإدارة", callback_data="admin:panel")]
+                ])
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر فتح مفاتيح HAPP: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:panel")
+            )
+        return
+
+    if data == "admin:happ:create":
+        durations = db.get_settings().get("key_durations", {})
+        rows = [[InlineKeyboardButton(duration_label(int(sec)), callback_data=f"admin:happ:duration:{sec}")]
+                for sec in sorted(durations, key=int)]
+        rows.append([InlineKeyboardButton("⬅️ رجوع", callback_data="admin:happ-site")])
+        await q.edit_message_text(
+            "➕ <b>إنشاء أكواد HAPP REDLINE</b>\\nاختر مدة المفتاح. تبدأ المدة من أول استخدام.",
+            parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows)
+        )
+        return
+
+    if data.startswith("admin:happ:duration:"):
+        seconds = int(data.rsplit(":", 1)[1])
+        context.user_data["flow"] = "admin_happ_create_quantity"
+        context.user_data["happ_duration_seconds"] = seconds
+        await q.edit_message_text(
+            f"المدة: <b>{esc(duration_label(seconds))}</b>\\nأرسل عدد الأكواد (1 إلى 50):\\n"
+            "سيتم إنشاء أكواد بصيغة HAX-XXXX-XXXX خاصة بموقع فك التشفير فقط.",
+            parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:happ:create")
+        )
+        return
+
+    if data == "admin:happ:keys":
+        try:
+            keys = await asyncio.to_thread(hax_api.list_happ_site_keys)
+            if not keys:
+                await q.edit_message_text(
+                    "لا توجد أكواد HAPP REDLINE حتى الآن.",
+                    reply_markup=back_keyboard("admin:happ-site")
+                )
+                return
+            lines = ["🔐 <b>أكواد HAPP REDLINE — آخر المفاتيح</b>"]
+            rows = []
+            for item in keys[:12]:
+                status = "منتهي" if item.get("status") == "EXPIRED" else (
+                    "موقوف" if item.get("isActive") is False else (
+                        "نشط" if item.get("started") else "لم يبدأ"
+                    )
+                )
+                suffix = str(item.get("codeSuffix") or "----")
+                lines.append(
+                    f"• <code>HAX-****-****-{esc(suffix)}</code> — {esc(status)}\\n"
+                    f"  المدة: {esc(item.get('durationLabel') or 'غير معروفة')}\\n"
+                    f"  الانتهاء: {esc(item.get('expiresAt') or 'يبدأ عند أول تفعيل')}"
+                )
+                if item.get("id"):
+                    if item.get("status") != "EXPIRED":
+                        rows.append([InlineKeyboardButton(
+                            ("⛔ إيقاف" if item.get("isActive") else "✅ تفعيل") + " ••••" + suffix,
+                            callback_data="admin:happ:toggle:" + str(item["id"]) + ":" + ("0" if item.get("isActive") else "1")
+                        )])
+                    rows.append([InlineKeyboardButton(
+                        "🗑 حذف ••••" + suffix,
+                        callback_data="admin:happ:delete:" + str(item["id"])
+                    )])
+            rows.append([InlineKeyboardButton("🔄 تحديث القائمة", callback_data="admin:happ:keys")])
+            rows.append([InlineKeyboardButton("⬅️ رجوع", callback_data="admin:happ-site")])
+            await q.edit_message_text(
+                "\\n\\n".join(lines)[:3900],
+                parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows)
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر جلب أكواد HAPP: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=back_keyboard("admin:happ-site")
+            )
+        return
+
+    if data.startswith("admin:happ:toggle:"):
+        parts = data.split(":")
+        if len(parts) != 5:
+            await q.answer("طلب غير صالح.", show_alert=True)
+            return
+        key_id, active = parts[3], parts[4] == "1"
+        try:
+            await asyncio.to_thread(hax_api.set_happ_site_key_active, key_id, active)
+            await q.edit_message_text(
+                "✅ تم تحديث حالة كود HAPP." if active else "⛔ تم إيقاف كود HAPP.",
+                reply_markup=back_keyboard("admin:happ:keys")
+            )
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر تحديث الكود: {esc(exc)}", parse_mode=ParseMode.HTML,
+                reply_markup=back_keyboard("admin:happ:keys")
+            )
+        return
+
+    if data.startswith("admin:happ:delete:"):
+        key_id = data.split(":", 3)[3]
+        await q.edit_message_text(
+            "⚠️ <b>تأكيد حذف كود HAPP</b>\\nسيُمنع هذا الكود من فتح موقع فك التشفير نهائياً.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ تأكيد الحذف", callback_data="admin:happ:deleteconfirm:" + key_id)],
+                [InlineKeyboardButton("❌ إلغاء", callback_data="admin:happ:keys")]
+            ])
+        )
+        return
+
+    if data.startswith("admin:happ:deleteconfirm:"):
+        key_id = data.split(":", 3)[3]
+        try:
+            await asyncio.to_thread(hax_api.delete_happ_site_key, key_id)
+            await q.edit_message_text("✅ تم حذف كود HAPP نهائياً.", reply_markup=back_keyboard("admin:happ:keys"))
+        except HaxApiError as exc:
+            await q.edit_message_text(
+                f"تعذر حذف الكود: {esc(exc)}", parse_mode=ParseMode.HTML,
+                reply_markup=back_keyboard("admin:happ:keys")
+            )
+        return
+
     if data == "admin:create":
         durations = db.get_settings().get("key_durations", {})
         rows = [[InlineKeyboardButton(duration_label(int(sec)), callback_data=f"admin:duration:{sec}")] for sec in sorted(durations, key=int)]
@@ -1351,6 +1488,33 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if message.lower() in ("الغاء", "إلغاء", "/cancel"):
         context.user_data.clear()
         await update.message.reply_text("تم إلغاء العملية.", reply_markup=main_keyboard(uid))
+        return
+
+    if flow == "admin_happ_create_quantity":
+        if not message.isdigit() or not 1 <= int(message) <= 50:
+            await update.message.reply_text("أرسل رقماً من 1 إلى 50.", reply_markup=back_keyboard("admin:happ:create"))
+            return
+        quantity = int(message)
+        seconds = int(context.user_data.get("happ_duration_seconds", 86400))
+        context.user_data.clear()
+        try:
+            keys = await asyncio.to_thread(hax_api.create_happ_site_keys, seconds * 1000, quantity)
+            if not keys:
+                raise HaxApiError("لم يُرجع الخادم أكواد HAPP.")
+            lines = [f"{index}. <code>{esc(item.get('code'))}</code>" for index, item in enumerate(keys, 1)]
+            await update.message.reply_text(
+                f"✅ <b>تم إنشاء {len(keys)} كود خاص بموقع HAPP REDLINE</b>\\n"
+                f"⏳ المدة: {esc(duration_label(seconds))} من أول تفعيل\\n"
+                "🔒 لا تعمل هذه الأكواد في HAX_NON_ROOT أو لوحة الموزعين.\\n\\n"
+                + "\\n".join(lines)
+                + "\\n\\n⚠️ احفظ الأكواد الآن؛ لن يعرضها النظام كاملة مرة أخرى.",
+                parse_mode=ParseMode.HTML, reply_markup=admin_keyboard()
+            )
+        except HaxApiError as exc:
+            await update.message.reply_text(
+                f"⚠️ فشل إنشاء أكواد HAPP: {esc(exc)}",
+                parse_mode=ParseMode.HTML, reply_markup=admin_keyboard()
+            )
         return
 
     if flow == "admin_create_quantity":
