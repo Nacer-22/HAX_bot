@@ -70,6 +70,24 @@ class HaxApi:
         return self._request("POST", "/api/admin/keys", body={
             "durationMs": int(duration_ms), "quantity": int(quantity), "devices": int(devices)
         }).get("keys", [])
+
+    # HAPP REDLINE site-only access keys: isolated from normal HAX subscription keys.
+    def create_happ_site_keys(self, duration_ms: int, quantity: int = 1):
+        return self._request("POST", "/api/admin/happ-site/keys", body={
+            "durationMs": int(duration_ms), "quantity": int(quantity)
+        }).get("keys", [])
+
+    def list_happ_site_keys(self):
+        return self._request("GET", "/api/admin/happ-site/keys").get("keys", [])
+
+    def set_happ_site_key_active(self, key_id: str, active: bool):
+        return self._request(
+            "PATCH", f"/api/admin/happ-site/keys/{quote(key_id, safe='')}",
+            body={"isActive": bool(active)}
+        )
+
+    def delete_happ_site_key(self, key_id: str):
+        return self._request("DELETE", f"/api/admin/happ-site/keys/{quote(key_id, safe='')}")
     def reset_key(self, key_id: str):
         return self._request("POST", f"/api/admin/keys/{quote(key_id, safe='')}/reset", body={})
 
