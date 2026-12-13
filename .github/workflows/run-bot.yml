@@ -28,7 +28,7 @@ jobs:
       HAX_ADMIN_PASSWORD: ${{ secrets.HAX_ADMIN_PASSWORD }}
       BOT_STORAGE_URL: https://haxreseller-production.up.railway.app/api/private/bot-storage
       BOT_STORAGE_SECRET: ${{ secrets.BOT_STORAGE_SECRET }}
-      DATA_FILE: ${{ runner.temp }}/hax_non_root_bot.json
+      DATA_FILE: hax_non_root_bot.json
       PYTHONUNBUFFERED: "1"
     steps:
       - name: Checkout
