@@ -14,7 +14,8 @@ from datetime import datetime
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
-from telegram.error import BadRequest
+from telegram.error import BadRequest, NetworkError
+from telegram.request import HTTPXRequest
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ContextTypes, filters
 
 from config import ADMIN_IDS, BOT_BRAND, OWNER_BRAND, SUPPORT_CHANNEL, BOT_TOKEN
@@ -263,6 +264,8 @@ def gift_claim_message(result: dict) -> str:
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
+    if user is None or update.message is None or context.user_data is None:
+        return
     start_arg = context.args[0] if context.args else ""
     gift_token = start_arg[5:] if start_arg.startswith("gift_") else ""
     if gift_token:
@@ -306,7 +309,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not is_admin(update.effective_user.id):
+    user = update.effective_user
+    if user is None or update.message is None:
+        return
+    if not is_admin(user.id):
         await update.message.reply_text("⛔ هذا الأمر للإدارة فقط.")
         return
     await update.message.reply_text("⚙️ لوحة إدارة HAX_NON_ROOT", reply_markup=admin_keyboard())
@@ -314,7 +320,10 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
-    await q.answer()
+    try:
+        await q.answer()
+    except NetworkError as exc:
+        log.warning("Could not acknowledge callback query; continuing handler: %s", exc)
     uid = q.from_user.id
     data = q.data or ""
     user = db.get_user(uid)
@@ -1475,10 +1484,13 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if user is None or update.message is None or context.user_data is None:
+        return
     flow = context.user_data.get("flow")
     if not flow:
         return
-    uid = update.effective_user.id
+    uid = user.id
     message = (update.message.text or "").strip()
     if flow.startswith("admin_") or flow.startswith("product_"):
         if not is_admin(uid):
@@ -1888,8 +1900,11 @@ async def remove_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 async def cancel_flow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if user is None or update.message is None or context.user_data is None:
+        return
     context.user_data.clear()
-    await update.message.reply_text("تم إلغاء العملية.", reply_markup=main_keyboard(update.effective_user.id))
+    await update.message.reply_text("تم إلغاء العملية.", reply_markup=main_keyboard(user.id))
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1899,7 +1914,15 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 def main() -> None:
     storage_info = db.initialize()
     log.info("Persistent storage ready via %s; users=%s", storage_info["mode"], storage_info["users"])
-    application = Application.builder().token(BOT_TOKEN).build()
+    bot_request = HTTPXRequest(connect_timeout=20, read_timeout=30, write_timeout=30, pool_timeout=10)
+    polling_request = HTTPXRequest(connect_timeout=20, read_timeout=40, write_timeout=30, pool_timeout=10)
+    application = (
+        Application.builder()
+        .token(BOT_TOKEN)
+        .request(bot_request)
+        .get_updates_request(polling_request)
+        .build()
+    )
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("admin", admin_command))
     application.add_handler(CommandHandler("addchannel", add_channel))
